@@ -2,6 +2,8 @@
 /* Advanced Sequencer: engine enable and transport key subscriptions. */
 #include <stdint.h>
 
+#include "asq-blocks.h"
+
 extern void core_playhead_enable(int on);
 extern void core_playhead_engine_enable(int on);
 extern void core_playhead_storage_enable(int on);
@@ -9,6 +11,7 @@ extern void core_playhead_stop(void);
 extern void core_playhead_play(void);
 extern void core_playhead_transport_tick(void);
 extern void core_playhead_gc_locks(void);
+extern const core_block_t core_playhead_block;
 
 #define KEYCODE ((int (*)(void *))0x40114984u)
 #define KEYDOWN ((int (*)(void *))0x401149DCu)
@@ -18,6 +21,7 @@ extern void core_playhead_gc_locks(void);
 void asq_enable_tick(void *ctrl)
 {
     (void)ctrl;
+    core_blocks_register(&core_playhead_block);
     core_playhead_enable(1);
     core_playhead_engine_enable(1);
     core_playhead_storage_enable(1);
@@ -28,6 +32,7 @@ void asq_enable_tick(void *ctrl)
 int asq_enable_key(void *brain, void *event)
 {
     (void)brain;
+    core_blocks_register(&core_playhead_block);
     core_playhead_enable(1);
     core_playhead_engine_enable(1);
     core_playhead_storage_enable(1);

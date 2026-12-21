@@ -1,6 +1,6 @@
 {
  "id": "advanced-sequencer-base",
- "version": "0.1.0",
+ "version": "0.1.1",
  "title": "Advanced Sequencer Base",
  "category": "Framework",
  "author": "lucent",
@@ -43,9 +43,6 @@
    "target": "core_pattern_loader_post_entry"
   }
  ],
- "collections": {
-  "core_blocks": 4
- },
  "contribute": [
   {
    "to": "core_projdata",

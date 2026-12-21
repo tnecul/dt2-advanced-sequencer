@@ -5,9 +5,9 @@
  * reserved tail, the offset allocation, adoption of stock rows, the bitmap
  * reservation, the pattern-loader staging and the note-pool mirror mark.
  *
- * A descriptor is contributed to `core_blocks` from a module's mod.json; the
- * base contributes its own descriptors from base.json. The module never
- * writes the final pattern offset.
+ * A feature module registers its descriptor at runtime with
+ * core_blocks_register(); the base owns its own descriptors internally. The
+ * module never writes the final pattern offset.
  */
 #ifndef ASQ_BLOCKS_H
 #define ASQ_BLOCKS_H
@@ -35,8 +35,10 @@ typedef struct {
     int  (*enabled)(void);
 } core_block_t;
 
-/* Contributed table. Unused slots are zero and terminate the scan. */
-extern const core_block_t *const core_blocks[];
+/* Register a module-owned descriptor before its storage is enabled. The
+ * module calls this from its boot path; repeated calls are harmless. Returns
+ * nonzero when accepted. */
+int core_blocks_register(const core_block_t *desc);
 
 /* A resolved active block, or 0. The returned pointer is inside the pattern. */
 uint8_t *core_block_get(void *pattern, uint32_t tag);

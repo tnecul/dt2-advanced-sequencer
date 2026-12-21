@@ -1,6 +1,6 @@
 {
  "id": "advanced-sequencer",
- "version": "0.2.0-experimental",
+ "version": "0.2.1-experimental",
  "title": "Advanced Sequencer",
  "category": "Sequencer",
  "author": "lucent",
@@ -298,21 +298,6 @@
     ]
    ],
    "stock": "47f9400309f6"
-  }
- ],
- "contribute": [
-  {
-   "to": "core_blocks",
-   "order": 10,
-   "data": "00000000",
-   "relocs": [
-    [
-     0,
-     "abs32",
-     "sym:core_playhead_block",
-     0
-    ]
-   ]
   }
  ],
  "subscribe": [

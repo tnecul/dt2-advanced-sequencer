@@ -43,12 +43,9 @@ typedef struct {
     const core_block_t *desc;
 } block_entry;
 
-/* The base owns no block descriptors. Every feature block arrives through the
- * core_blocks collection, contributed by its module's mod.json. The table is
- * kept so the resolver has one uniform scan order. */
-static const core_block_t *const s_base_blocks[] = {
-    0,
-};
+/* Module descriptors registered at runtime by core_blocks_register(). */
+static const core_block_t *s_linked[CORE_BLOCKS_MAX];
+static uint32_t s_linked_count;
 
 static block_entry s_block[CORE_BLOCKS_MAX];
 static uint32_t s_block_count;
@@ -303,10 +300,8 @@ static void resolve(void)
     }
 
     /* 2. Bind the linked descriptors to their saved slots. */
-    for (i = 0; s_base_blocks[i]; i++)
-        add_descriptor(s_base_blocks[i]);
-    for (i = 0; i < CORE_BLOCKS_MAX && core_blocks[i]; i++)
-        add_descriptor(core_blocks[i]);
+    for (i = 0; i < s_linked_count; i++)
+        add_descriptor(s_linked[i]);
 
     /* 3. A block that is present in any pattern stays active even when its
      * module is disabled in this composition. */
@@ -424,6 +419,24 @@ void core_blocks_project_reset(void)
     s_project_ready = 0;
     clear_stage();
     fill(s_checked, 0, sizeof(s_checked));
+}
+
+int core_blocks_register(const core_block_t *desc)
+{
+    uint32_t i;
+
+    if (!desc || !desc->tag || !desc->size || (desc->size % ROW_BYTES))
+        return 0;
+    for (i = 0; i < s_linked_count; i++) {
+        if (s_linked[i] == desc || s_linked[i]->tag == desc->tag)
+            return 1;
+    }
+    if (s_linked_count >= CORE_BLOCKS_MAX)
+        return 0;
+    s_linked[s_linked_count++] = desc;
+    s_resolved = 0;
+    fill(s_checked, 0, sizeof(s_checked));
+    return 1;
 }
 
 void core_blocks_storage_changed(void)
