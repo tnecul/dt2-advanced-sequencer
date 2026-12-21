@@ -1,0 +1,342 @@
+{
+ "id": "advanced-sequencer",
+ "version": "0.2.0-experimental",
+ "title": "Advanced Sequencer",
+ "category": "Sequencer",
+ "author": "lucent",
+ "license": "GPL-2.0-or-later",
+ "description": "Playhead sequencer for the Digitakt II: per-track direction, timing and swing values, with per-step PLAY/PARAM/DIVIDE locks.",
+ "device": "digitakt-mk2",
+ "os": "1.17",
+ "sources": [
+  "seq-playhead.c",
+  "seq-playhead-engine.c",
+  "seq-page.c",
+  "seq-playhead-ui.c",
+  "enable.c",
+  "seq-playhead-engine-entry.s",
+  "foundation-page-entry.s"
+ ],
+ "sites": [
+  {
+   "addr": "0x400801ac",
+   "op": "bytes",
+   "new": "4e754e714e71",
+   "kind": "code",
+   "stock": "4eb9401998c0"
+  },
+  {
+   "addr": "0x40080e6a",
+   "op": "jsr",
+   "target": "core_page_rec_check",
+   "stock": "4eb94005b0d0"
+  },
+  {
+   "addr": "0x40080242",
+   "op": "jsr",
+   "target": "core_page_rec_check",
+   "stock": "4eb94005b0d0"
+  },
+  {
+   "addr": "0x401fb9c8",
+   "op": "ptr",
+   "target": "core_setup_page_key",
+   "stock": "40080c62"
+  },
+  {
+   "addr": "0x401fb9d0",
+   "op": "ptr",
+   "target": "core_setup_page_draw",
+   "stock": "4008043a"
+  },
+  {
+   "addr": "0x401fb9e8",
+   "op": "ptr",
+   "target": "core_setup_view_close",
+   "stock": "4011b1ca"
+  },
+  {
+   "addr": "0x401fba04",
+   "op": "ptr",
+   "target": "core_setup_page_enc",
+   "stock": "4008003c"
+  },
+  {
+   "addr": "0x401fba7c",
+   "op": "ptr",
+   "target": "core_setup_page_led",
+   "stock": "40080430"
+  },
+  {
+   "addr": "0x400801a4",
+   "op": "jmp",
+   "target": "core_setup_page_enc_if_entry",
+   "stock": "59af00046000fe92"
+  },
+  {
+   "addr": "0x4007f75a",
+   "op": "jsr",
+   "target": "core_setup_view_init",
+   "stock": "4eb94011afbc"
+  },
+  {
+   "addr": "0x40066264",
+   "op": "bytes",
+   "new": "4e71",
+   "kind": "code",
+   "stock": "67d2"
+  },
+  {
+   "addr": "0x40066272",
+   "op": "jsr",
+   "target": "core_setup_pagekey_led",
+   "stock": "4eb9400308e0"
+  },
+  {
+   "addr": "0x400789fc",
+   "op": "jsr",
+   "target": "core_playhead_start_call",
+   "stock": "4eb9400d624a"
+  },
+  {
+   "addr": "0x40078a16",
+   "op": "jsr",
+   "target": "core_playhead_start_call",
+   "stock": "4eb9400d624a"
+  },
+  {
+   "addr": "0x400cc01e",
+   "op": "jsr",
+   "target": "core_playhead_start_call",
+   "stock": "4eb9400d624a"
+  },
+  {
+   "addr": "0x4011f3a0",
+   "op": "jsr",
+   "target": "core_playhead_start_call",
+   "stock": "4eb9400d624a"
+  },
+  {
+   "addr": "0x4011f430",
+   "op": "jsr",
+   "target": "core_playhead_start_call",
+   "stock": "4eb9400d624a"
+  },
+  {
+   "addr": "0x400d6982",
+   "op": "jmp",
+   "target": "core_playhead_audio_entry",
+   "stock": "4fefffcc48d77cfc"
+  },
+  {
+   "addr": "0x400d6e88",
+   "op": "jmp",
+   "target": "core_playhead_midi_entry",
+   "stock": "4fefffcc48d77cfc"
+  },
+  {
+   "addr": "0x400d67fe",
+   "op": "jmp",
+   "target": "core_playhead_grid_step",
+   "stock": "720f202f0004"
+  },
+  {
+   "addr": "0x400d87ee",
+   "op": "jsr",
+   "target": "core_playhead_pattern_arm_entry",
+   "stock": "23c243165128"
+  },
+  {
+   "addr": "0x4005d880",
+   "op": "jsr",
+   "target": "core_playhead_grid_map",
+   "stock": "4eb9400309f6"
+  },
+  {
+   "addr": "0x4005d8ae",
+   "op": "jsr",
+   "target": "core_playhead_grid_map",
+   "stock": "4eb9400309f6"
+  },
+  {
+   "addr": "0x40070280",
+   "op": "jsr",
+   "target": "core_playhead_grid_map",
+   "stock": "4eb9400309f6"
+  },
+  {
+   "addr": "0x4001934a",
+   "op": "bytes",
+   "kind": "code",
+   "new": "49f900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "49f9400309f6"
+  },
+  {
+   "addr": "0x4005d6de",
+   "op": "bytes",
+   "kind": "code",
+   "new": "49f900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "49f9400309f6"
+  },
+  {
+   "addr": "0x4005d8d6",
+   "op": "bytes",
+   "kind": "code",
+   "new": "49f900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "49f9400309f6"
+  },
+  {
+   "addr": "0x40070130",
+   "op": "bytes",
+   "kind": "code",
+   "new": "4bf900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "4bf9400309f6"
+  },
+  {
+   "addr": "0x4007017e",
+   "op": "bytes",
+   "kind": "code",
+   "new": "4df900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "4df9400309f6"
+  },
+  {
+   "addr": "0x40070186",
+   "op": "bytes",
+   "kind": "code",
+   "new": "4bf900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "4bf9400309f6"
+  },
+  {
+   "addr": "0x4007029e",
+   "op": "bytes",
+   "kind": "code",
+   "new": "4bf900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "4bf9400309f6"
+  },
+  {
+   "addr": "0x400f72b4",
+   "op": "bytes",
+   "kind": "code",
+   "new": "4df900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "4df9400309f6"
+  },
+  {
+   "addr": "0x400f72d4",
+   "op": "bytes",
+   "kind": "code",
+   "new": "47f900000000",
+   "relocs": [
+    [
+     2,
+     "abs32",
+     "sym:core_playhead_grid_map",
+     0
+    ]
+   ],
+   "stock": "47f9400309f6"
+  }
+ ],
+ "contribute": [
+  {
+   "to": "core_blocks",
+   "order": 10,
+   "data": "00000000",
+   "relocs": [
+    [
+     0,
+     "abs32",
+     "sym:core_playhead_block",
+     0
+    ]
+   ]
+  }
+ ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "asq_enable_tick",
+   "order": 5
+  },
+  {
+   "event": "ev_key",
+   "fn": "asq_enable_key",
+   "order": 40
+  },
+  {
+   "event": "ev_key_leds",
+   "fn": "core_setup_key_leds",
+   "order": 50
+  }
+ ],
+ "resources": {
+  "core": "1.2"
+ },
+ "requires": [
+  "core",
+  "advanced-sequencer-base"
+ ]
+}
