@@ -117,11 +117,13 @@ Opening the page with `FUNC+PAGE`, `FUNC+YES`, `DOWN` showed
 version 1 with one `ASQ1` entry at `0xF9C0`, size `0x3090`, version 3,
 active+linked, and `core_blocks = [core_playhead_block]`.
 
-**Hardware status:** the clean core-1.2 image has not been run on hardware
-yet. The older PH02 hardware PASS applies to a different image
-(`ab2cd665…`) built on the legacy custom core and is not evidence for these
-bytes. See [docs/VERIFICATION.md](docs/VERIFICATION.md) for details and known
-limits.
+**Hardware status:** PASS on 2026-12-21 (tester `lucent`) on the clean
+core-1.2 image above (`93e542a1…`, 1,955,488 bytes, version `ASQ1`): all
+Playhead functions work; reboot, temp and project persistence are intact;
+the UI lock marker and red PAGE LED work. This is the clean core-1.2 image,
+distinct from the older PH02 hardware pass (`ab2cd665…`) built on the legacy
+custom core. See [docs/VERIFICATION.md](docs/VERIFICATION.md) for details
+and known limits.
 
 ## License
 

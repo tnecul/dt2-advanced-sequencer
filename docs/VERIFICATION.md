@@ -113,20 +113,33 @@ taps held 1.5M instructions with waits so chords did not overlap):
 - Source/package audit: no `marker` symbols, sites, storage IDs or imports
   remain in either mod package or source tree.
 
+## Hardware
+
+- Status: **PASS**
+- Date: 2026-12-21
+- Tester: `lucent`
+- Image: `build/out/dt2-advanced-sequencer.syx`, 1,955,488 bytes, SHA-256
+  `93e542a1ef0731bd3c7000256d1bfb93dcb2dbfa83417c219a734741fea782fa`,
+  version `ASQ1`
+- Result: all functions work; reboot, temp and project persistence are
+  intact; the UI lock marker and red PAGE LED work.
+
+The older PH02 hardware PASS applies to a different image
+(`ab2cd66561ac08df540a3880ff40be3956e9eddb10c49cf34518aff6327b7b7a`) built
+on the legacy custom core and does not cover these bytes.
+
 ## Limits / not yet verified
 
-- **Hardware:** the clean core-1.2 image has not been run on a physical unit.
-  The legacy PH02 hardware PASS applies to a different image
-  (`ab2cd66561ac08df540a3880ff40be3956e9eddb10c49cf34518aff6327b7b7a`) built
-  on the old custom core and does not cover these bytes.
 - **FX module:** not migrated yet. `FXL1`, its page and its module-side FX key
   LED remain a follow-up port on the same companion and official core 1.2.
-- **Project save/load:** the probe verified directory/block initialization
-  and page operation, not a save/load round-trip in the emulator. `BDIR` uses
-  official `core_projdata`; compatibility with projects saved by the legacy
-  Modwerk build is not a target and was not tested.
-- **Stock P-lock markers:** intentionally not reproduced. The stock grid dot
-  count at `pattern+0x5510` is not written by this build.
+- **Stock P-lock marker dots:** intentionally not reproduced. The module's
+  page UI, lock marker and red PAGE LED are module-side; the stock grid
+  indicator count at `pattern+0x5510` is not written by this build.
+- **Legacy projects:** `BDIR` uses official `core_projdata`. The emulator
+  probe did not include a save/load round-trip; hardware testing confirmed
+  project persistence. Compatibility with projects saved by the legacy
+  Modwerk build (including marker storage IDs 77/78) is not a target and was
+  not tested.
 - **Reproducibility:** package hashes depend on the source bytes and the
   pinned toolchain; a different compiler may produce different package bytes.
   `build.py` warns if the supplied core package is not the official release
