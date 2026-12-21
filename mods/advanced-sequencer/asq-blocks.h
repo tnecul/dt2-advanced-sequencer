@@ -60,6 +60,7 @@ void core_blocks_pattern_ready(void *pattern);
 void core_blocks_init_all(void);
 void core_blocks_pattern_reserve(void *pattern);
 void core_blocks_adopt_tail(void *pattern);
+void core_blocks_rebuild_rows(void *pattern);
 void core_blocks_commit(void *pattern, uint32_t tag);
 
 /* Stock pattern-loader trampoline. */

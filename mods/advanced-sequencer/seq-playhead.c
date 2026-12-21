@@ -1,11 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Advanced Sequencer: per-pattern Playhead block (see seq-playhead.h).
  *
- * The block is a reserved tail of the pattern's 6-byte step-value pool:
- *   pattern + 0x6a50 + 0x17e8 * 6 = pattern + 0xf9c0
- * The stock step-value loader is bounded to 0x17e8 rows in base.json; its
- * bitmap words 0xbf..0xff are cleared here so the stock allocator skips the
- * reserved slots after every load/init/paste.
+ * The block occupies the last rows of the pattern's 6-byte step-value pool at
+ * pattern + 0xF000, size 0x3A50 (2488 rows x 6 bytes).  Each physical row is
+ * [0xFF][five logical bytes].  The stock pattern loader scans every 6-byte
+ * row in the pool and skips a row only when its first byte is 0xFF.  TELOS
+ * links the companion after the boot project decode, so this encoding makes
+ * the stock scan skip the block; the base hooks stage the same physical rows
+ * on later project loads and saves.
+ *
+ * Logical layout (0x3090 bytes, packed five bytes into each physical row):
+ *   0x000  16  header: 'ASQ1', version, header size, block size, CRC32
+ *   0x010 128  base table: 16 tracks x 8 bytes
+ *   0x090 12288 locks: 16 tracks x 128 steps x 6 bytes
+ *   0x3090     end
  */
 #include <stdint.h>
 
@@ -15,6 +23,11 @@
 
 #define PATTERN_COUNT 128u
 #define BLOCK_SIZE 0x3090u
+#define BLOCK_PHYS_SIZE 0x3A50u
+#define BLOCK_ROW_BYTES 6u
+#define BLOCK_PAYLOAD 5u
+#define BLOCK_ROWS 2488u
+#define LEGACY_BLOCK_OFF 0xF9C0u
 #define BASE_OFF 0x10u
 #define LOCKS_OFF 0x90u
 #define LOCK_BYTES 6u
@@ -32,7 +45,6 @@ void poc_mram_sync(void);
 #define HEADER_SIZE 16u
 
 static uint8_t *block_of(const void *pattern);
-static uint8_t *base_of(const void *pattern);
 
 volatile uint32_t core_playhead_base_seed = 0x243F6A88u;
 volatile uint8_t core_playhead_enabled = 0;
@@ -77,40 +89,9 @@ static uint8_t *block_of(const void *pattern)
     return core_block_get((void *)pattern, HEADER_MAGIC);
 }
 
-static uint8_t *base_of(const void *pattern)
-{
-    uint8_t *b = block_of(pattern);
-
-    return b ? b + BASE_OFF : 0;
-}
-
-static uint8_t *locks_of(const void *pattern)
-{
-    uint8_t *b = block_of(pattern);
-
-    return b ? b + LOCKS_OFF : 0;
-}
-
-static uint8_t *lock_at(const void *pattern, int track, int step)
-{
-    uint8_t *l = locks_of(pattern);
-
-    if (!l)
-        return 0;
-    return l + (uint32_t)(track * CORE_PLAYHEAD_STEPS + step) * LOCK_BYTES;
-}
-
 static uint32_t get32(const uint8_t *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-}
-
-static void put32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v >> 24);
-    p[1] = (uint8_t)(v >> 16);
-    p[2] = (uint8_t)(v >> 8);
-    p[3] = (uint8_t)v;
 }
 
 static void fill(uint8_t *p, uint8_t v, uint32_t n)
@@ -125,6 +106,87 @@ static void copy_bytes(uint8_t *d, const uint8_t *s, uint32_t n)
         *d++ = *s++;
 }
 
+/* Logical byte access through the 0xFF-marked physical rows. */
+static uint8_t lget(const uint8_t *b, uint32_t off)
+{
+    return b[(off / BLOCK_PAYLOAD) * BLOCK_ROW_BYTES + 1u +
+             (off % BLOCK_PAYLOAD)];
+}
+
+static void lput(uint8_t *b, uint32_t off, uint8_t v)
+{
+    b[(off / BLOCK_PAYLOAD) * BLOCK_ROW_BYTES + 1u +
+      (off % BLOCK_PAYLOAD)] = v;
+}
+
+static uint32_t lget32(const uint8_t *b, uint32_t off)
+{
+    return (uint32_t)lget(b, off) << 24 | (uint32_t)lget(b, off + 1u) << 16 |
+           (uint32_t)lget(b, off + 2u) << 8 | lget(b, off + 3u);
+}
+
+static void lput32(uint8_t *b, uint32_t off, uint32_t v)
+{
+    lput(b, off, (uint8_t)(v >> 24));
+    lput(b, off + 1u, (uint8_t)(v >> 16));
+    lput(b, off + 2u, (uint8_t)(v >> 8));
+    lput(b, off + 3u, (uint8_t)v);
+}
+
+static void lfill(uint8_t *b, uint32_t off, uint8_t v, uint32_t n)
+{
+    while (n--)
+        lput(b, off++, v);
+}
+
+static uint32_t base_offset(int track)
+{
+    return BASE_OFF + (uint32_t)track * CORE_PLAYHEAD_PARAMS;
+}
+
+static uint32_t lock_offset(int track, int step)
+{
+    return LOCKS_OFF +
+           ((uint32_t)track * CORE_PLAYHEAD_STEPS + (uint32_t)step) *
+               LOCK_BYTES;
+}
+
+static void base_read(const uint8_t *b, int track, uint8_t *e)
+{
+    uint32_t off = base_offset(track);
+    int i;
+
+    for (i = 0; i < CORE_PLAYHEAD_PARAMS; i++)
+        e[i] = lget(b, off + (uint32_t)i);
+}
+
+static void base_write(uint8_t *b, int track, const uint8_t *e)
+{
+    uint32_t off = base_offset(track);
+    int i;
+
+    for (i = 0; i < CORE_PLAYHEAD_PARAMS; i++)
+        lput(b, off + (uint32_t)i, e[i]);
+}
+
+static void lock_read(const uint8_t *b, int track, int step, uint8_t *l)
+{
+    uint32_t off = lock_offset(track, step);
+    int i;
+
+    for (i = 0; i < (int)LOCK_BYTES; i++)
+        l[i] = lget(b, off + (uint32_t)i);
+}
+
+static void lock_write(uint8_t *b, int track, int step, const uint8_t *l)
+{
+    uint32_t off = lock_offset(track, step);
+    int i;
+
+    for (i = 0; i < (int)LOCK_BYTES; i++)
+        lput(b, off + (uint32_t)i, l[i]);
+}
+
 /* CRC-32 (reflected, polynomial 0xedb88320), nibble table. */
 static const uint32_t crc_nibble[16] = {
     0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
@@ -133,11 +195,13 @@ static const uint32_t crc_nibble[16] = {
     0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu,
 };
 
-static uint32_t crc32(const uint8_t *p, uint32_t n)
+static uint32_t crc32_logical(const uint8_t *b)
 {
     uint32_t c = 0xffffffffu;
-    while (n--) {
-        c ^= *p++;
+    uint32_t off;
+
+    for (off = HEADER_SIZE; off < BLOCK_SIZE; off++) {
+        c ^= lget(b, off);
         c = (c >> 4) ^ crc_nibble[c & 15u];
         c = (c >> 4) ^ crc_nibble[c & 15u];
     }
@@ -151,13 +215,13 @@ void core_playhead_pattern_reserve(void *pattern)
 
 static void playhead_write_header(uint8_t *b)
 {
-    put32(b, HEADER_MAGIC);
-    b[4] = (uint8_t)(HEADER_VERSION >> 8);
-    b[5] = (uint8_t)HEADER_VERSION;
-    b[6] = (uint8_t)(HEADER_SIZE >> 8);
-    b[7] = (uint8_t)HEADER_SIZE;
-    put32(b + 8, BLOCK_SIZE);
-    put32(b + 12, crc32(b + HEADER_SIZE, BLOCK_SIZE - HEADER_SIZE));
+    lput32(b, 0, HEADER_MAGIC);
+    lput(b, 4, (uint8_t)(HEADER_VERSION >> 8));
+    lput(b, 5, (uint8_t)HEADER_VERSION);
+    lput(b, 6, (uint8_t)(HEADER_SIZE >> 8));
+    lput(b, 7, (uint8_t)HEADER_SIZE);
+    lput32(b, 8, BLOCK_SIZE);
+    lput32(b, 12, crc32_logical(b));
     poc_mram_mark();
 }
 
@@ -165,20 +229,26 @@ static int playhead_header_ok(const uint8_t *b)
 {
     if (!b)
         return 0;
-    if (get32(b) != HEADER_MAGIC)
+    if (lget32(b, 0) != HEADER_MAGIC)
         return 0;
-    if (((uint32_t)b[4] << 8 | b[5]) != HEADER_VERSION)
+    if (((uint32_t)lget(b, 4) << 8 | lget(b, 5)) != HEADER_VERSION)
         return 0;
-    if (((uint32_t)b[6] << 8 | b[7]) != HEADER_SIZE)
+    if (((uint32_t)lget(b, 6) << 8 | lget(b, 7)) != HEADER_SIZE)
         return 0;
-    return get32(b + 8) == BLOCK_SIZE;
+    return lget32(b, 8) == BLOCK_SIZE;
 }
 
 static int playhead_valid_block(const uint8_t *b)
 {
+    uint32_t row;
+
     if (!playhead_header_ok(b))
         return 0;
-    return get32(b + 12) == crc32(b + HEADER_SIZE, BLOCK_SIZE - HEADER_SIZE);
+    for (row = 0; row < BLOCK_ROWS; row++) {
+        if (b[row * BLOCK_ROW_BYTES] != 0xFFu)
+            return 0;
+    }
+    return lget32(b, 12) == crc32_logical(b);
 }
 
 int core_playhead_valid(const void *pattern)
@@ -337,18 +407,19 @@ static void base_set_field(uint8_t *b, int param, int value)
 
 int core_playhead_algo_get(const void *pattern, int track, int direction)
 {
-    uint8_t *base;
+    uint8_t entry[CORE_PLAYHEAD_PARAMS];
+    const uint8_t *b;
     int lo, hi, def, value;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
         !algo_range(direction, &lo, &hi, &def))
         return CORE_PLAYHEAD_NONE;
     core_playhead_pattern_ready((void *)pattern);
-    base = base_of(pattern);
-    if (!base)
+    b = block_of(pattern);
+    if (!b)
         return CORE_PLAYHEAD_NONE;
-    base += (uint32_t)track * CORE_PLAYHEAD_PARAMS;
-    value = (int)algo_bits_get(base, direction);
+    base_read(b, track, entry);
+    value = (int)algo_bits_get(entry, direction);
     if (value < lo)
         value = lo;
     if (value > hi)
@@ -358,7 +429,8 @@ int core_playhead_algo_get(const void *pattern, int track, int direction)
 
 int core_playhead_algo_set(void *pattern, int track, int direction, int value)
 {
-    uint8_t *base;
+    uint8_t entry[CORE_PLAYHEAD_PARAMS];
+    uint8_t *b;
     int lo, hi, def;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
@@ -369,11 +441,12 @@ int core_playhead_algo_set(void *pattern, int track, int direction, int value)
     if (value > hi)
         value = hi;
     core_playhead_pattern_ready(pattern);
-    base = base_of(pattern);
-    if (!base)
+    b = block_of(pattern);
+    if (!b)
         return -1;
-    base += (uint32_t)track * CORE_PLAYHEAD_PARAMS;
-    algo_bits_set(base, direction, (uint32_t)value);
+    base_read(b, track, entry);
+    algo_bits_set(entry, direction, (uint32_t)value);
+    base_write(b, track, entry);
     core_playhead_commit(pattern);
     /* PARAM is a single base edit; mirror it before returning so a power
      * cut cannot lose the last detent. */
@@ -381,25 +454,35 @@ int core_playhead_algo_set(void *pattern, int track, int direction, int value)
     return value;
 }
 
+static void track_defaults_block(uint8_t *b, int track)
+{
+    uint8_t entry[CORE_PLAYHEAD_PARAMS];
+
+    fill(entry, 0, sizeof(entry));
+    /* FWD, OFFSET 0, FULL, PTN RST, DIV OFF, SWING OFF, STRIDE OFF. */
+    entry[0] = CORE_PLAYHEAD_DIRECTION_FWD;
+    entry[1] = 0;
+    entry[2] = CORE_PLAYHEAD_WINDOW_FULL;
+    entry[3] = CORE_PLAYHEAD_RESET_PTN_RST;
+    entry[4] = CORE_PLAYHEAD_DIV_OFF;
+    entry[5] = CORE_PLAYHEAD_SWING_OFF;
+    entry[6] = CORE_PLAYHEAD_STRIDE_OFF;
+    entry[7] = 0;
+    algo_bits_set(entry, CORE_PLAYHEAD_DIRECTION_FWD, 0);
+    algo_bits_set(entry, CORE_PLAYHEAD_DIRECTION_REV, 0);
+    algo_bits_set(entry, CORE_PLAYHEAD_DIRECTION_PEN, 0);
+    algo_bits_set(entry, CORE_PLAYHEAD_DIRECTION_BRN, 50);
+    algo_bits_set(entry, CORE_PLAYHEAD_DIRECTION_RND, 0);
+    algo_bits_set(entry, CORE_PLAYHEAD_DIRECTION_SHUFFLE, 1);
+    base_write(b, track, entry);
+}
+
 static void track_defaults(void *pattern, int track)
 {
-    uint8_t *base = base_of(pattern) + (uint32_t)track * CORE_PLAYHEAD_PARAMS;
+    uint8_t *b = block_of(pattern);
 
-    /* FWD, OFFSET 0, FULL, PTN RST, DIV OFF, SWING OFF, STRIDE OFF. */
-    base[0] = CORE_PLAYHEAD_DIRECTION_FWD;
-    base[1] = 0;
-    base[2] = CORE_PLAYHEAD_WINDOW_FULL;
-    base[3] = CORE_PLAYHEAD_RESET_PTN_RST;
-    base[4] = CORE_PLAYHEAD_DIV_OFF;
-    base[5] = CORE_PLAYHEAD_SWING_OFF;
-    base[6] = CORE_PLAYHEAD_STRIDE_OFF;
-    base[7] = 0;
-    algo_bits_set(base, CORE_PLAYHEAD_DIRECTION_FWD, 0);
-    algo_bits_set(base, CORE_PLAYHEAD_DIRECTION_REV, 0);
-    algo_bits_set(base, CORE_PLAYHEAD_DIRECTION_PEN, 0);
-    algo_bits_set(base, CORE_PLAYHEAD_DIRECTION_BRN, 50);
-    algo_bits_set(base, CORE_PLAYHEAD_DIRECTION_RND, 0);
-    algo_bits_set(base, CORE_PLAYHEAD_DIRECTION_SHUFFLE, 1);
+    if (b)
+        track_defaults_block(b, track);
 }
 
 static void playhead_block_init(void *pattern, uint8_t *b)
@@ -408,10 +491,9 @@ static void playhead_block_init(void *pattern, uint8_t *b)
 
     if (!b)
         return;
+    fill(b, 0xFFu, BLOCK_PHYS_SIZE);
     for (track = 0; track < CORE_PLAYHEAD_TRACKS; track++)
-        track_defaults(pattern, track);
-    fill(b + LOCKS_OFF, 0xFFu,
-         (uint32_t)CORE_PLAYHEAD_TRACKS * CORE_PLAYHEAD_STEPS * LOCK_BYTES);
+        track_defaults_block(b, track);
 }
 
 static int playhead_block_valid(const void *pattern, const uint8_t *b)
@@ -439,10 +521,10 @@ static int playhead_block_enabled(void)
 
 const core_block_t core_playhead_block = {
     HEADER_MAGIC,
-    BLOCK_SIZE,
+    BLOCK_PHYS_SIZE,
     HEADER_VERSION,
     HEADER_SIZE,
-    0xF9C0u,
+    0xF000u,
     10u,
     0u,
     playhead_block_init,
@@ -479,6 +561,69 @@ void core_playhead_loader_post(void *step_data, uint32_t verdict)
 
 void core_playhead_init_all(void)
 {
+    core_blocks_init_all();
+}
+
+/* The version 3 block was stored raw at pattern + 0xF9C0.  The new physical
+ * range starts at 0xF000 and covers it.  Save the raw block when its v3
+ * header is recognizable (even if the stock boot scan already made its CRC
+ * stale), clear the old rows so tail adoption cannot mistake them for stock
+ * p-lock rows, initialize the new layout, then encode the saved bytes and
+ * reseal the header under the new version. */
+static uint8_t s_old_block[BLOCK_SIZE];
+
+static int legacy_v3_header(const uint8_t *raw)
+{
+    if (get32(raw) != HEADER_MAGIC)
+        return 0;
+    if (((uint32_t)raw[4] << 8 | raw[5]) != 3u)
+        return 0;
+    if (((uint32_t)raw[6] << 8 | raw[7]) != HEADER_SIZE)
+        return 0;
+    return get32(raw + 8) == BLOCK_SIZE;
+}
+
+static void encode_raw_block(uint8_t *b, const uint8_t *raw)
+{
+    uint32_t off;
+
+    fill(b, 0xFFu, BLOCK_PHYS_SIZE);
+    for (off = 0; off < BLOCK_SIZE; off++)
+        lput(b, off, raw[off]);
+}
+
+void core_playhead_boot_init(void)
+{
+    uint8_t *p = (uint8_t *)(uintptr_t)ASQ_FW_PATTERNS;
+    uint32_t stride = (uint32_t)(uintptr_t)ASQ_FW_PATTERN_SIZE;
+    uint32_t i;
+
+    if (!stride)
+        return;
+    for (i = 0; i < PATTERN_COUNT; i++, p += stride) {
+        uint8_t *old = p + LEGACY_BLOCK_OFF;
+        int old_header = legacy_v3_header(old);
+
+        if (old_header) {
+            /* The old raw block can have lost bytes to the stock row scan
+             * before TELOS linked us; keep every surviving field and let the
+             * new header/CRC seal it. */
+            copy_bytes(s_old_block, old, BLOCK_SIZE);
+            fill(old, 0xFFu, BLOCK_SIZE);
+        }
+        core_blocks_pattern_ready(p);
+        if (old_header) {
+            uint8_t *b = block_of(p);
+
+            if (b) {
+                encode_raw_block(b, s_old_block);
+                playhead_write_header(b);
+            }
+        }
+        core_blocks_rebuild_rows(p);
+    }
+    /* Every pattern now has its block and stock row state validated; let the
+     * base mark the project ready without re-running the work. */
     core_blocks_init_all();
 }
 
@@ -532,7 +677,8 @@ static int clamp(int param, int value)
 
 int core_playhead_base_get(const void *pattern, int track, int param)
 {
-    const uint8_t *base;
+    uint8_t entry[CORE_PLAYHEAD_PARAMS];
+    const uint8_t *b;
     int v;
     int dir;
 
@@ -540,23 +686,24 @@ int core_playhead_base_get(const void *pattern, int track, int param)
         param < 0 || param >= CORE_PLAYHEAD_PARAMS)
         return CORE_PLAYHEAD_NONE;
     core_playhead_pattern_ready((void *)pattern);
-    base = base_of(pattern);
-    if (!base)
+    b = block_of(pattern);
+    if (!b)
         return CORE_PLAYHEAD_NONE;
-    base += (uint32_t)track * CORE_PLAYHEAD_PARAMS;
+    base_read(b, track, entry);
     if (param == CORE_PLAYHEAD_PARAM_PARAM) {
-        dir = base[0] & 0x07u;
+        dir = entry[0] & 0x07u;
         if (dir < 0 || dir > CORE_PLAYHEAD_DIRECTION_SHUFFLE)
             dir = CORE_PLAYHEAD_DIRECTION_FWD;
         return core_playhead_algo_get(pattern, track, dir);
     }
-    v = base_get_field(base, param);
+    v = base_get_field(entry, param);
     return clamp(param, v);
 }
 
 int core_playhead_base_set(void *pattern, int track, int param, int value)
 {
-    uint8_t *base;
+    uint8_t entry[CORE_PLAYHEAD_PARAMS];
+    uint8_t *b;
     int v;
     int dir;
 
@@ -564,18 +711,19 @@ int core_playhead_base_set(void *pattern, int track, int param, int value)
         param < 0 || param >= CORE_PLAYHEAD_PARAMS)
         return -1;
     core_playhead_pattern_ready(pattern);
-    base = base_of(pattern);
-    if (!base)
+    b = block_of(pattern);
+    if (!b)
         return -1;
-    base += (uint32_t)track * CORE_PLAYHEAD_PARAMS;
+    base_read(b, track, entry);
     if (param == CORE_PLAYHEAD_PARAM_PARAM) {
-        dir = base[0] & 0x07u;
+        dir = entry[0] & 0x07u;
         if (dir < 0 || dir > CORE_PLAYHEAD_DIRECTION_SHUFFLE)
             dir = CORE_PLAYHEAD_DIRECTION_FWD;
         return core_playhead_algo_set(pattern, track, dir, value);
     }
     v = clamp(param, value);
-    base_set_field(base, param, v);
+    base_set_field(entry, param, v);
+    base_write(b, track, entry);
     core_playhead_commit(pattern);
     poc_mram_sync();
     return v;
@@ -681,7 +829,8 @@ static void lock_store(int param, struct lock_values *v, int value)
 int core_playhead_lock_get(const void *pattern, int track, int step, int param)
 {
     struct lock_values v;
-    uint8_t *l;
+    uint8_t rec[LOCK_BYTES];
+    const uint8_t *b;
     int value;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
@@ -692,10 +841,11 @@ int core_playhead_lock_get(const void *pattern, int track, int step, int param)
          param != CORE_PLAYHEAD_PARAM_DIV))
         return CORE_PLAYHEAD_NONE;
     core_playhead_pattern_ready((void *)pattern);
-    l = lock_at(pattern, track, step);
-    if (!l)
+    b = block_of(pattern);
+    if (!b)
         return CORE_PLAYHEAD_NONE;
-    unpack_lock(l, &v);
+    lock_read(b, track, step, rec);
+    unpack_lock(rec, &v);
     if (lock_sentinel(&v, param))
         return CORE_PLAYHEAD_NONE;
     value = lock_field(&v, param);
@@ -705,7 +855,8 @@ int core_playhead_lock_get(const void *pattern, int track, int step, int param)
 int core_playhead_lock_set(void *pattern, int track, int step, int param, int value)
 {
     struct lock_values v;
-    uint8_t *l;
+    uint8_t rec[LOCK_BYTES];
+    uint8_t *b;
     int clamped;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
@@ -717,10 +868,11 @@ int core_playhead_lock_set(void *pattern, int track, int step, int param, int va
         return -1;
     clamped = clamp(param, value);
     core_playhead_pattern_ready(pattern);
-    l = lock_at(pattern, track, step);
-    if (!l)
+    b = block_of(pattern);
+    if (!b)
         return -1;
-    unpack_lock(l, &v);
+    lock_read(b, track, step, rec);
+    unpack_lock(rec, &v);
     for (int i = 1; i < CORE_PLAYHEAD_PARAMS; i++) {
         /* DIV is an independent lock.  Keep it when PLAY or PARAM is
          * written, and keep the bundled PARAM when DIV is written. */
@@ -735,7 +887,8 @@ int core_playhead_lock_set(void *pattern, int track, int step, int param, int va
         lock_set_sentinel(&v, i);
     }
     lock_store(param, &v, clamped);
-    pack_lock(l, &v);
+    pack_lock(rec, &v);
+    lock_write(b, track, step, rec);
     core_playhead_commit(pattern);
     return clamped;
 }
@@ -743,7 +896,8 @@ int core_playhead_lock_set(void *pattern, int track, int step, int param, int va
 int core_playhead_lock_clear(void *pattern, int track, int step, int param)
 {
     struct lock_values v;
-    uint8_t *l;
+    uint8_t rec[LOCK_BYTES];
+    uint8_t *b;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
         step < 0 || step >= CORE_PLAYHEAD_STEPS ||
@@ -753,10 +907,11 @@ int core_playhead_lock_clear(void *pattern, int track, int step, int param)
          param != CORE_PLAYHEAD_PARAM_DIV))
         return -1;
     core_playhead_pattern_ready(pattern);
-    l = lock_at(pattern, track, step);
-    if (!l)
+    b = block_of(pattern);
+    if (!b)
         return -1;
-    unpack_lock(l, &v);
+    lock_read(b, track, step, rec);
+    unpack_lock(rec, &v);
     if (param == CORE_PLAYHEAD_PARAM_DIRECTION) {
         /* PLAY removes its bundled PARAM but leaves an independent DIV. */
         for (int i = 0; i < CORE_PLAYHEAD_PARAMS; i++) {
@@ -767,7 +922,8 @@ int core_playhead_lock_clear(void *pattern, int track, int step, int param)
     } else {
         lock_set_sentinel(&v, param);
     }
-    pack_lock(l, &v);
+    pack_lock(rec, &v);
+    lock_write(b, track, step, rec);
     core_playhead_commit(pattern);
     return 0;
 }
@@ -776,61 +932,64 @@ int core_playhead_lock_clear(void *pattern, int track, int step, int param)
  * wraps at the track length, so the locks follow the same rotation. */
 void core_playhead_move_locks(void *pattern, int track, int dir, int len)
 {
-    uint8_t *locks;
+    uint8_t *b;
     uint8_t tmp[LOCK_BYTES];
+    uint8_t rec[LOCK_BYTES];
     int step;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
         len < 1 || len > CORE_PLAYHEAD_STEPS)
         return;
     core_playhead_pattern_ready(pattern);
-    locks = locks_of(pattern);
-    if (!locks)
+    b = block_of(pattern);
+    if (!b)
         return;
-    locks += (uint32_t)track * CORE_PLAYHEAD_STEPS * LOCK_BYTES;
     if (dir > 0) {
-        copy_bytes(tmp, locks + (uint32_t)(len - 1) * LOCK_BYTES, LOCK_BYTES);
-        for (step = len - 1; step > 0; step--)
-            copy_bytes(locks + (uint32_t)step * LOCK_BYTES,
-                       locks + (uint32_t)(step - 1) * LOCK_BYTES, LOCK_BYTES);
-        copy_bytes(locks, tmp, LOCK_BYTES);
+        lock_read(b, track, len - 1, tmp);
+        for (step = len - 1; step > 0; step--) {
+            lock_read(b, track, step - 1, rec);
+            lock_write(b, track, step, rec);
+        }
+        lock_write(b, track, 0, tmp);
     } else {
-        copy_bytes(tmp, locks, LOCK_BYTES);
-        for (step = 0; step < len - 1; step++)
-            copy_bytes(locks + (uint32_t)step * LOCK_BYTES,
-                       locks + (uint32_t)(step + 1) * LOCK_BYTES, LOCK_BYTES);
-        copy_bytes(locks + (uint32_t)(len - 1) * LOCK_BYTES, tmp, LOCK_BYTES);
+        lock_read(b, track, 0, tmp);
+        for (step = 0; step < len - 1; step++) {
+            lock_read(b, track, step + 1, rec);
+            lock_write(b, track, step, rec);
+        }
+        lock_write(b, track, len - 1, tmp);
     }
     core_playhead_commit(pattern);
 }
 
 void core_playhead_lock_clear_step(void *pattern, int track, int step)
 {
-    uint8_t *l;
+    uint8_t *b;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
         step < 0 || step >= CORE_PLAYHEAD_STEPS)
         return;
     core_playhead_pattern_ready(pattern);
-    l = lock_at(pattern, track, step);
-    if (!l)
+    b = block_of(pattern);
+    if (!b)
         return;
-    fill(l, 0xFFu, LOCK_BYTES);
+    lfill(b, lock_offset(track, step), 0xFFu, LOCK_BYTES);
     core_playhead_commit(pattern);
 }
 
 void core_playhead_lock_clear_track(void *pattern, int track)
 {
+    uint8_t *b;
     int step;
 
     if (!pattern || track < 0 || track >= CORE_PLAYHEAD_TRACKS)
         return;
     core_playhead_pattern_ready(pattern);
-    for (step = 0; step < CORE_PLAYHEAD_STEPS; step++) {
-        uint8_t *l = lock_at(pattern, track, step);
-        if (l)
-            fill(l, 0xFFu, LOCK_BYTES);
-    }
+    b = block_of(pattern);
+    if (!b)
+        return;
+    for (step = 0; step < CORE_PLAYHEAD_STEPS; step++)
+        lfill(b, lock_offset(track, step), 0xFFu, LOCK_BYTES);
     core_playhead_commit(pattern);
 }
 
@@ -886,28 +1045,29 @@ void core_playhead_track_clear(void *pattern, int track)
 
 void core_playhead_base_copy(void *dst, int dst_track, const void *src, int src_track)
 {
+    uint8_t entry[CORE_PLAYHEAD_PARAMS];
     uint8_t *d;
     const uint8_t *s;
-    int i;
 
     if (!dst || !src || dst_track < 0 || dst_track >= CORE_PLAYHEAD_TRACKS ||
         src_track < 0 || src_track >= CORE_PLAYHEAD_TRACKS)
         return;
     core_playhead_pattern_ready(dst);
     core_playhead_pattern_ready((void *)src);
-    d = base_of(dst);
-    s = base_of(src);
+    d = block_of(dst);
+    s = block_of(src);
     if (!d || !s)
         return;
-    d += (uint32_t)dst_track * CORE_PLAYHEAD_PARAMS;
-    s += (uint32_t)src_track * CORE_PLAYHEAD_PARAMS;
-    for (i = 0; i < CORE_PLAYHEAD_PARAMS; i++)
-        d[i] = s[i];
+    base_read(s, src_track, entry);
+    base_write(d, dst_track, entry);
     core_playhead_commit(dst);
 }
 
 void core_playhead_track_copy(void *dst, int dst_track, const void *src, int src_track)
 {
+    uint8_t rec[LOCK_BYTES];
+    uint8_t *d;
+    const uint8_t *s;
     int step;
 
     if (!dst || !src || dst_track < 0 || dst_track >= CORE_PLAYHEAD_TRACKS ||
@@ -916,14 +1076,13 @@ void core_playhead_track_copy(void *dst, int dst_track, const void *src, int src
     core_playhead_pattern_ready(dst);
     core_playhead_pattern_ready((void *)src);
     core_playhead_base_copy(dst, dst_track, src, src_track);
+    d = block_of(dst);
+    s = block_of(src);
+    if (!d || !s)
+        return;
     for (step = 0; step < CORE_PLAYHEAD_STEPS; step++) {
-        const uint8_t *s = lock_at(src, src_track, step);
-        uint8_t *d = lock_at(dst, dst_track, step);
-        int i;
-        if (!s || !d)
-            continue;
-        for (i = 0; i < (int)LOCK_BYTES; i++)
-            d[i] = s[i];
+        lock_read(s, src_track, step, rec);
+        lock_write(d, dst_track, step, rec);
     }
     core_playhead_commit(dst);
 }

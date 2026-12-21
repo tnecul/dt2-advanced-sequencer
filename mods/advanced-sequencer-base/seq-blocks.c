@@ -25,8 +25,8 @@
 #define DIR_DATA_SIZE ((DIR_BYTES + 3u) & ~3u)
 
 /* The largest block union the loader can stage in module RAM. The full
- * composition is ASQ1 (0x3090) + FX01 (0x108) + FXL1 (0x3012) = 0x61AA bytes.
- * A larger layout is not rejected; its blocks are reinitialized after the load
+ * composition is ASQ1 (0x3A50 physical) + FX01 (0x108) + FXL1 (0x3012). A
+ * larger layout is not rejected; its blocks are reinitialized after the load
  * instead of staged. */
 #define STAGE_MAX 0x8000u
 
@@ -113,6 +113,19 @@ static void copy_bytes(uint8_t *d, const uint8_t *s, uint32_t n)
 {
     while (n--)
         *d++ = *s++;
+}
+
+/* A descriptor owns its block header format.  The generic registry only
+ * reads the fourcc at offset zero when no descriptor is bound (an absent
+ * module keeping a saved entry); with a descriptor, header_ok decides whether
+ * the block is present. */
+static int entry_present(const block_entry *e, const void *pattern)
+{
+    const uint8_t *b = (const uint8_t *)pattern + e->off;
+
+    if (e->desc && e->desc->header_ok)
+        return e->desc->header_ok(pattern, b);
+    return get32(b) == e->tag;
 }
 
 static int in_pattern_array(const void *pattern)
@@ -211,16 +224,16 @@ static void add_entry(uint32_t tag, uint32_t off, uint32_t size,
     e->desc = desc;
 }
 
-static int tag_present_anywhere(uint32_t tag, uint32_t off)
+static int tag_present_anywhere(const block_entry *e)
 {
     uint8_t *p = (uint8_t *)(uintptr_t)ASQ_FW_PATTERNS;
     uint32_t stride = (uint32_t)(uintptr_t)ASQ_FW_PATTERN_SIZE;
     uint32_t i;
 
-    if (!stride || off < ROW_POOL_OFF || off > TAIL_END_OFF - 4u)
+    if (!stride || e->off < ROW_POOL_OFF || e->off > TAIL_END_OFF - 4u)
         return 0;
     for (i = 0; i < PATTERN_COUNT; i++, p += stride) {
-        if (get32(p + off) == tag)
+        if (entry_present(e, p))
             return 1;
     }
     return 0;
@@ -308,7 +321,7 @@ static void resolve(void)
     for (i = 0; i < s_block_count; i++) {
         block_entry *e = &s_block[i];
 
-        if (e->off && tag_present_anywhere(e->tag, e->off))
+        if (e->off && tag_present_anywhere(e))
             e->flags |= ENTRY_ACTIVE;
         if (e->desc && e->desc->enabled && e->desc->enabled())
             e->flags |= ENTRY_ACTIVE;
@@ -490,8 +503,7 @@ void core_blocks_adopt_tail(void *pattern)
     bitmap = (uint32_t *)((uint8_t *)pattern + BITMAP_OFF);
     for (i = 0; i < s_block_count; i++) {
         present[i] = (s_block[i].flags & ENTRY_ACTIVE) &&
-                     get32((uint8_t *)pattern + s_block[i].off) ==
-                         s_block[i].tag;
+                     entry_present(&s_block[i], pattern);
     }
     for (row = first; row < ROW_COUNT; row++) {
         uint8_t *src = rows + row * ROW_BYTES;
@@ -539,7 +551,7 @@ void core_blocks_adopt_tail(void *pattern)
         cur = (int)index[key];
         prev = -1;
         while (cur >= 0 && cur < (int)ROW_COUNT) {
-            if ((int)(int8_t)rows[(uint32_t)cur * ROW_BYTES + 5] < priority)
+            if ((int)(int8_t)rows[(uint32_t)cur * ROW_BYTES + 5] > priority)
                 break;
             prev = cur;
             cur = (int)chain[(uint32_t)cur];
@@ -550,6 +562,74 @@ void core_blocks_adopt_tail(void *pattern)
         else
             chain[(uint32_t)prev] = (int16_t)dst;
         dst++;
+    }
+}
+
+void core_blocks_rebuild_rows(void *pattern)
+{
+    uint8_t *rows;
+    int16_t *index;
+    int16_t *chain;
+    uint32_t *bitmap;
+    uint32_t row;
+    uint32_t i;
+
+    if (!in_pattern_array(pattern))
+        return;
+    resolve();
+    if (!has_active())
+        return;
+    rows = (uint8_t *)pattern + ROW_POOL_OFF;
+    index = (int16_t *)((uint8_t *)pattern + ROW_POOL_OFF + 0xC000u);
+    chain = (int16_t *)((uint8_t *)pattern + ROW_POOL_OFF + 0xD000u);
+    bitmap = (uint32_t *)((uint8_t *)pattern + BITMAP_OFF);
+    fill((uint8_t *)index, 0xFFu, 0x1000u);
+    fill((uint8_t *)chain, 0xFFu, 0x4000u);
+    fill((uint8_t *)bitmap, 0xFFu, 0x400u);
+    for (row = 0; row < ROW_COUNT; row++) {
+        uint8_t *src = rows + row * ROW_BYTES;
+        uint32_t row_off = ROW_POOL_OFF + row * ROW_BYTES;
+        int protected = 0;
+        int key;
+        int priority;
+        int prev;
+        int cur;
+
+        for (i = 0; i < s_block_count; i++) {
+            if (!(s_block[i].flags & ENTRY_ACTIVE))
+                continue;
+            if (row_off >= s_block[i].off &&
+                row_off < s_block[i].off + s_block[i].size) {
+                protected = 1;
+                break;
+            }
+        }
+        if (protected) {
+            bitmap[row >> 5] &= ~(1u << (row & 31u));
+            continue;
+        }
+        if (src[0] == 0xFFu)
+            continue;
+        if (src[0] >= 16u || src[1] >= 128u) {
+            fill(src, 0xFFu, ROW_BYTES);
+            continue;
+        }
+        bitmap[row >> 5] &= ~(1u << (row & 31u));
+        key = (int)src[0] * 128 + src[1];
+        priority = (int)(int8_t)src[5];
+        cur = (int)index[key];
+        prev = -1;
+        while (cur >= 0 && cur < (int)ROW_COUNT) {
+            if ((int)(int8_t)rows[(uint32_t)cur * ROW_BYTES + 5] > priority)
+                break;
+            prev = cur;
+            cur = (int)chain[(uint32_t)cur];
+        }
+        chain[row] = (int16_t)cur;
+        if (prev < 0)
+            index[key] = (int16_t)row;
+        else
+            chain[(uint32_t)prev] = (int16_t)row;
     }
 }
 
@@ -723,7 +803,7 @@ void core_blocks_loader_pre(void *step_data)
 
             if (!(e->flags & ENTRY_ACTIVE))
                 continue;
-            if (get32(pattern + e->off) != e->tag)
+            if (!entry_present(e, pattern))
                 continue;
             copy_bytes(s_stage + (e->off - base), pattern + e->off, e->size);
             s_stage_used[i] = 1;

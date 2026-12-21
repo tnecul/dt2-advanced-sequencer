@@ -1,15 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Advanced Sequencer: per-pattern Playhead base values and Playhead Locks.
  *
- * The block lives in the last 2,072 slots of the pattern's 6-byte step-value
- * pool. It is part of the pattern, so the stock pattern save, load, copy,
- * paste, clear and project save/load carry it without a new file section.
- * The loader trampoline moves live stock rows out of the reserved tail before
- * the stock row scan and the reserved bitmap bits are cleared, so the stock
- * allocator never reuses the block.
+ * The block lives at the end of the pattern's 6-byte step-value pool.  It is
+ * part of the pattern, so the stock pattern save, load, copy, paste, clear
+ * and project save/load carry it without a new file section.
  *
- * Block address: pattern + 0xf9c0, size 0x3090.
- * Layout:
+ * Physical block: pattern + 0xF000, size 0x3A50 (2488 rows x 6 bytes).  Each
+ * physical row is [0xFF][five logical bytes].  TELOS links the companion only
+ * after the boot project decode, so the physical rows start with 0xFF and the
+ * unsigned stock row scan skips the entire block on every boot.  The base
+ * hooks stage and restore the physical block around later stock row scans
+ * and reserve its bitmap rows.
+ *
+ * Logical layout (0x3090 bytes):
  *   0x000  16  header: 'ASQ1', version, header size, block size, CRC32
  *   0x010 128  base table: 16 tracks x 8 bytes
  *   0x090 12288 locks: 16 tracks x 128 steps x 6 bytes
@@ -38,10 +41,10 @@
 /* Getter result when a value is absent or the arguments are invalid. */
 #define CORE_PLAYHEAD_NONE (-1000)
 
-/* Version 3 is the proven block layout.  The algorithm values are packed
- * into spare bits of the existing base bytes, so the block size and location
- * stay exactly as they were before PARAM. */
-#define CORE_PLAYHEAD_BLOCK_VERSION 3
+/* Version 3 was the raw logical block at 0xF9C0.  Version 4 stores the same
+ * logical bytes in 0xFF-marked physical rows at 0xF000; the base field and
+ * lock record packing are unchanged so version 3 data migrates directly. */
+#define CORE_PLAYHEAD_BLOCK_VERSION 4
 
 #define CORE_PLAYHEAD_DIRECTION_FWD 0
 #define CORE_PLAYHEAD_DIRECTION_REV 1
@@ -112,6 +115,10 @@ void core_playhead_pattern_arm(void);
 
 /* Validate, reserve or initialize every pattern in the active project. */
 void core_playhead_init_all(void);
+
+/* TELOS boot entry: register-time migration and initialization of all 128
+ * patterns, including the stock row index/chain/bitmap rebuild. */
+void core_playhead_boot_init(void);
 
 /* Validate, reserve or initialize one pattern. */
 void core_playhead_pattern_ready(void *pattern);
