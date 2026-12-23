@@ -35,7 +35,7 @@ tick.
 
 ## Playhead module
 
-`advanced-sequencer` (version `0.2.4-experimental`) registers its `ASQ1`
+`advanced-sequencer` (version `0.2.5-experimental`) registers its `ASQ1`
 descriptor at runtime and stores the Playhead block as 2,488 physical rows at
 `pattern + 0xF000`, size `0x3A50`, version 4, opening the
 `ADVANCED SEQUENCER SETUP` page. It requires `core` and
@@ -64,10 +64,13 @@ into the current layout.
   Playhead per-track pattern, the resolved stock step is translated through
   the phase table to the physical Playhead step; the micro-timing byte is
   preserved.
-- **Grid display:** while the transport runs, `core_playhead_grid_step` maps
-  the stock sounding `PREV_STEP` through the phase table at poll time. The
-  grid therefore follows the sounding step without UI-poll lag or the
-  first-step LED skip (FWD starts on step 1; REV starts on step 16). The cached
+- **Grid display:** while the transport runs, `core_playhead_grid_step`
+  returns the engine's sounding step from its own step sequence: at a stock
+  boundary poll it uses the step resolved for the new sounding step before the
+  next builder runs, otherwise the cached previous resolved step. The stock
+  pattern-boundary reschedule under FREE/PTN CHG keeps the engine phase and
+  reschedules the already-resolved upcoming step, so a stock native reset
+  cannot advance the engine twice, skip a step or reset the LED. The cached
   display step covers stopped/paused display and fallback.
 
 ## Requirements
@@ -118,8 +121,8 @@ Outputs in `build/out/` with the pinned inputs above:
 | File | Bytes | SHA-256 |
 |---|---:|---|
 | `advanced-sequencer-base-0.1.2.elemod` | 35,801 | `1017f8618acacd609d9479af84b79d5766ca2aa72f7e23088a34cb97be8bc663` |
-| `advanced-sequencer-0.2.4-experimental.elemod` | 178,930 | `ea3537f6fb81888533669dccac5e5f9bf0267afb3e11c712132ac398730eb93d` |
-| `dt2-advanced-sequencer.syx` | 1,957,536 | `30403a394753e9b4c512866822e3968c6d3750ff78754fd72e3afde2576d038d` |
+| `advanced-sequencer-0.2.5-experimental.elemod` | 182,590 | `7dba37a38ad1cc1b1089e940f9a8b3eff5dec11300bdfd21b826326a7ad0c786` |
+| `dt2-advanced-sequencer.syx` | 1,958,304 | `db5fb96aa0803a4bb6f55d0992cef47aef110293b33fa0fca2a9b25de19e50f2` |
 
 ## TELOS
 
@@ -144,7 +147,7 @@ with the short titles `ADV-SEQ-BASE` and `ADV-SEQ`.
 
    ```sh
    python tools/telos.py unit --device digitakt-mk2 --port "Digitakt II" \
-     add advanced-sequencer-base-0.1.2.elemod advanced-sequencer-0.2.4-experimental.elemod
+     add advanced-sequencer-base-0.1.2.elemod advanced-sequencer-0.2.5-experimental.elemod
    python tools/telos.py unit --device digitakt-mk2 --port "Digitakt II" restart
    ```
 
@@ -160,19 +163,20 @@ with the short titles `ADV-SEQ-BASE` and `ADV-SEQ`.
 
 ## Verification
 
-Current build: companion `0.1.2`, module `0.2.4-experimental`, official
+Current build: companion `0.1.2`, module `0.2.5-experimental`, official
 core-dt2 1.2.
 
-**Hardware PASS:** tested on a Digitakt II OS 1.17 on 2026-12-23 (tester
-`lucent`): image `30403a39…` (1,957,536 bytes), module package `ea3537f6…`,
-base package `1017f861…`. The Playhead grid starts on the correct step and
-tracks playback without lag or stutter.
+**Hardware PASS:** tested on a Digitakt II OS 1.17 on 2026-12-24 (tester
+`lucent`): image `db5fb96a…` (1,958,304 bytes), module package `7dba37a3…`,
+base package `1017f861…`. The stock-boundary `RESET=FREE` / `PTN CHG` grid
+display fix was tested and reported working.
 
 **Emulator:** booted through the DSP-enabled launcher (`run.py` on
 `dt2-dsp-card`) to `phase=ready`, `main_ui_reached=True`, `dsp=sharc`. Probes
 verified FWD/REV length-16 stop/start and cycle wrap, PEN window 4, DIVIDE /2
-held steps, pause/resume and FREE-mode wraps. `telos_ready` reports the base
-`loads` and the module `loads-with` the base.
+held steps, pause/resume, FREE-mode wraps, and the speed-1/4 FREE track across
+the stock pattern boundary without an LED reset or skipped step. `telos_ready`
+reports the base `loads` and the module `loads-with` the base.
 
 See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the full verification
 record and hashes.
