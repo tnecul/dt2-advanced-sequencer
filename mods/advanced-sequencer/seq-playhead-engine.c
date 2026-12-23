@@ -67,10 +67,14 @@
 static uint32_t s_phase[16];
 static uint8_t s_phase_valid[16];
 static uint8_t s_resolved[16];
-/* The physical step that is sounding now.  The builder is one step ahead,
- * so the grid must use the previous resolved step, not the step just built.
- * This cache follows the engine phase across a stock pattern reset, where the
- * stock native position can wrap before a FREE/PTN CHG playhead does. */
+/* Cached physical step for the stopped/paused grid and the fallback when the
+ * stock sounding step cannot be mapped.  The builder schedules the next
+ * stock step one step ahead, so live builds advance this cache to the
+ * previously resolved sounding step; preview builds store the previewed step
+ * directly.  While the transport runs, core_playhead_grid_step maps the
+ * stock PREV_STEP through the phase table at poll time instead, because the
+ * stock boundary UI poll runs after PREV_STEP updates but before the next
+ * engine build. */
 static uint8_t s_display_step[16];
 static uint8_t s_display_valid[16];
 /* The stock step that is phase 0 for each track.  The stock grid and the
@@ -951,11 +955,13 @@ int core_playhead_builder_step(int track, int stock_step, uint32_t caller)
     int pause_tick;
     int suppressed;
     int start_built;
+    int display_previous;
     uint8_t valid_before;
 
     s_swing_active = 0;
     suppressed = 0;
     start_built = 0;
+    display_previous = 0;
     s_call_valid = 0;
     s_call_track = track;
     s_call_step = stock_step;
@@ -1137,10 +1143,12 @@ int core_playhead_builder_step(int track, int stock_step, uint32_t caller)
          * following step even when the stock step value repeats. */
         s_preview_seen[track] = 0;
         s_reset_pending[track] = 0;
+        display_previous = 1;
         phase = (int)((s_phase[track] + 1u) % (uint32_t)len);
         if (!live_event(p, track, (uint32_t)phase, &pos))
             suppressed = 1;
     } else if (!s_phase_valid[track] || s_reset_pending[track]) {
+        display_previous = 1;
         if (s_reset_pending[track]) {
             s_latch_on[track] = 0;
             s_div_latch_on[track] = 0;
@@ -1169,6 +1177,7 @@ int core_playhead_builder_step(int track, int stock_step, uint32_t caller)
                 suppressed = 1;
         }
     } else if (changed) {
+        display_previous = 1;
         phase = (int)((s_phase[track] + 1u) % (uint32_t)len);
         if (!live_event(p, track, (uint32_t)phase, &pos))
             suppressed = 1;
@@ -1181,18 +1190,25 @@ int core_playhead_builder_step(int track, int stock_step, uint32_t caller)
     s_phase[track] = (uint32_t)phase;
     s_phase_valid[track] = 1;
     s_last_stock[track] = (uint16_t)stock_step;
+    /* Keep the cached display step as the currently sounding position: the
+     * builder schedules the next stock step one step ahead, so a live build
+     * advances the cache to the previously resolved step (or keeps the held
+     * step after a suppressed DIV build).  The running grid maps PREV_STEP
+     * at poll time; this cache covers stopped/paused display and fallback.
+     * Preview builds store the sounding step directly. */
+    if (display_previous && s_display_valid[track]) {
+        if (s_resolved[track] < 0x80u)
+            s_display_step[track] = s_resolved[track];
+    }
     if (suppressed) {
         s_resolved[track] = 0xFFu;
         return -1;
     }
     step = physical_from_pos(p, track, pos);
-    s_resolved[track] = (step < 0) ? 0xFFu : (uint8_t)step;
-    /* The live builder builds the step that starts at this stock boundary.
-     * It is the sounding step for the grid now; a suppressed DIV build
-     * returned above and keeps the held step.  The preview is also the
-     * sounding step. */
-    s_display_step[track] = (uint8_t)((step < 0) ? 0 : step);
+    if (!display_previous || !s_display_valid[track])
+        s_display_step[track] = (uint8_t)((step < 0) ? 0 : step);
     s_display_valid[track] = 1;
+    s_resolved[track] = (step < 0) ? 0xFFu : (uint8_t)step;
     if (!preview && s_resolved[track] < 0x80u)
         s_call_valid = 1;
     if (s_resolved[track] < 0x80u) {
@@ -1260,20 +1276,36 @@ void core_playhead_builder_return_verdict(int verdict)
 int core_playhead_grid_step(int track)
 {
     void *p = core_active_pattern();
+    int mapped;
 
     if (core_playhead_enabled && core_playhead_engine_on &&
         p && per_track(p) &&
-        track >= 0 && track < CORE_PLAYHEAD_TRACKS &&
-        s_display_valid[track])
-        return (int)s_display_step[track];
+        track >= 0 && track < CORE_PLAYHEAD_TRACKS) {
+        /* While the transport runs the stock PREV_STEP has just been
+         * updated to the sounding stock step before the boundary UI poll
+         * runs (the stock handler posts the poll event after its tick
+         * update).  Map it through the phase table at poll time so the grid
+         * follows the sounding step even when the UI task runs late; the
+         * builder schedules the next stock step one step ahead, so its
+         * cached step is not the current sounding one at that instant. */
+        if (TRANSPORT == 1u) {
+            mapped = core_playhead_display_step_at(track,
+                                                   (int)PREV_STEP[track]);
+            if (mapped >= 0)
+                return mapped;
+        }
+        if (s_display_valid[track])
+            return (int)s_display_step[track];
+    }
     if (track >= 0 && track < CORE_PLAYHEAD_TRACKS)
         return (int)PREV_STEP[track];
     return (int)PATTERN_STEP_B;
 }
 
-/* The physical step that is sounding now, cached from the engine's build
- * sequence.  Unlike the native stock step it survives a stock pattern reset
- * for FREE/PTN CHG Playheads. */
+/* The cached sounding/preview physical step for a track, or -1 before the
+ * first build.  The running grid maps PREV_STEP at poll time; this cache is
+ * used for stopped/paused display and as the fallback that survives a stock
+ * pattern reset for FREE/PTN CHG Playheads. */
 int core_playhead_display_step(int track)
 {
     void *p;
@@ -1292,7 +1324,8 @@ int core_playhead_display_step(int track)
 /* The stock grid's native step is PREV_STEP, the step that is sounding now.
  * Its phase is the number of stock steps since the phase-0 anchor, so this
  * works at any track speed and follows direction, offset, length and speed
- * changes without a cached display phase. */
+ * changes without a cached display phase.  Used by the grid poll while the
+ * transport runs and by live recording. */
 int core_playhead_display_step_at(int track, int native)
 {
     void *p;
