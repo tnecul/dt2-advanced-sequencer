@@ -1,9 +1,11 @@
 # Verification record
 
-Date: 2026-12-21
+Date: 2026-12-23 (0.2.3-experimental); 2026-12-21 (0.2.2-experimental)
 Scope: companion `advanced-sequencer-base` 0.1.2 and Playhead module
-`advanced-sequencer` 0.2.2-experimental on official core-dt2 1.2, including
-TELOS store loading and the TELOS boot-persistence fix.
+`advanced-sequencer` 0.2.3-experimental on official core-dt2 1.2, including
+the pre-roll fix, live-record Playhead destination, TELOS store loading and
+the TELOS boot-persistence fix. Earlier 0.2.2-experimental evidence is
+retained below.
 
 ## Inputs and toolchain
 
@@ -30,10 +32,12 @@ python3 build.py --stock /path/to/Digitakt_II_OS1.17.syx
   - `.run` 7,100, `.fast` 0, `.bss` 33,272
   - 4 sites, 182 relocations, imports nothing
   - TELOS title: `ADV-SEQ-BASE`
-- `advanced-sequencer-0.2.2-experimental.elemod`: 175,333 bytes, SHA-256
-  `ddadfd65952828f284a2193ee9eaf3c50a1b96957f0fe5b7c194db607c0c2a26`
-  - `.run` 34,076, `.fast` 0, `.bss` 17,828
-  - 33 sites, 827 relocations
+- `advanced-sequencer-0.2.3-experimental.elemod`: 178,397 bytes, SHA-256
+  `cd0b194a76503fde119135365da54e7ebbedbc3d8d1ae69da97ebbbe0bbaa00c`
+  - `.run` 34,340, `.fast` 0, `.bss` 17,828
+  - 38 sites, 837 relocations
+  - adds five `jsr` sites for `core_playhead_live_step_call` at
+    `0x401203d4`, `0x401205fc`, `0x4011f682`, `0x4011f79e`, `0x4011f8c4`
   - TELOS title: `ADV-SEQ`
   - imports: `core_active_pattern`, `core_block_get`,
     `core_blocks_adopt_tail`, `core_blocks_init_all`,
@@ -44,8 +48,8 @@ python3 build.py --stock /path/to/Digitakt_II_OS1.17.syx
     `fw_invalidate`, `fw_led_set`, `fw_textf`, `poc_mram_mark`,
     `poc_mram_sync`
   - includes `drive_init` (TELOS after-link bring-up)
-- `dt2-advanced-sequencer.syx`: 1,957,536 bytes, SHA-256
-  `3dd727a5682130fa21f7cb5e660806162a391a3e16e76a894b74fe50bc260144`,
+- `dt2-advanced-sequencer.syx`: 1,957,664 bytes, SHA-256
+  `a7a158fb32b5bb4b531eacb0cbd2b012e8a844b08c4e344a61b03639bfb3282f`,
   OS version `ASQ1`
 
 Lint results:
@@ -53,8 +57,8 @@ Lint results:
 ```text
 OK: advanced-sequencer-base 0.1.2 (format 2) for Digitakt II 1.17: 4 sites, sections {'.run': 7100, '.bss': 33272}, imports none
 OK: links as core 1.2 > advanced-sequencer-base 0.1.2; RAM 46772 of 262144 bytes, fast SRAM 0 of 3840
-OK: advanced-sequencer 0.2.2-experimental (format 2) for Digitakt II 1.17: 33 sites, sections {'.run': 34076, '.bss': 17828}, imports ...
-OK: links as core 1.2 > advanced-sequencer 0.2.2-experimental > advanced-sequencer-base 0.1.2; RAM 98688 of 262144 bytes, fast SRAM 0 of 3840
+OK: advanced-sequencer 0.2.3-experimental (format 2) for Digitakt II 1.17: 38 sites, sections {'.run': 34340, '.bss': 17828}, imports ...
+OK: links as core 1.2 > advanced-sequencer 0.2.3-experimental > advanced-sequencer-base 0.1.2; RAM 98952 of 262144 bytes, fast SRAM 0 of 3840
 ```
 
 Companion sites (the legacy marker sites are not present):
@@ -70,12 +74,12 @@ Patch result:
 
 ```text
 the mods combine: no overlaps, stock bytes as expected, code sites whole instructions
-linked core 1.2, advanced-sequencer 0.2.2-experimental, advanced-sequencer-base 0.1.2:
-  RAM 0x47f00000-0x47f18180 (163456 bytes spare), .fast to 0x8000f100 (3840 spare),
-  blob 45840 bytes
-packed the main OS: 3321456 -> 1207112 bytes
+linked core 1.2, advanced-sequencer 0.2.3-experimental, advanced-sequencer-base 0.1.2:
+  RAM 0x47f00000-0x47f18288 (163192 bytes spare), .fast to 0x8000f100 (3840 spare),
+  blob 46104 bytes
+packed the main OS: 3321720 -> 1207244 bytes
 verified: sections 2, 4, 5, 7, 8, byte for byte; the main OS depacks to the patched image in place
-flash ends 0x1f9150 (1601200 bytes spare)
+flash ends 0x1f91d0 (1601072 bytes spare)
 ```
 
 ## TELOS readiness and image
@@ -94,7 +98,7 @@ new packages:
 ```text
 digitakt-mk2 1.17: 2 mods: 1 loads, 1 loads-with, 0 needs-flashed, 0 refused
 advanced-sequencer-base 0.1.2             loads
-advanced-sequencer 0.2.2-experimental     loads-with (with advanced-sequencer-base)
+advanced-sequencer 0.2.3-experimental     loads-with (with advanced-sequencer-base)
 ```
 
 ## TELOS persistence root cause
@@ -131,11 +135,111 @@ flashed builds) then migrates/initializes all 128 patterns, reserves the
 block bitmap rows, and rebuilds the stock row index/chain/bitmap with the
 block ranges excluded.
 
+## Pre-roll start fix (0.2.3)
+
+A stock pre-roll start keeps `TRANSPORT` (`0x43164F94`) at 0 and sets only
+`TRANSPORT_MIRROR` (`0x43165010`) while the click/pre-roll count-down runs
+(`PREROLL_BARS` at `0x42936862` and `CLICK_ENABLE` at `0x42936856` are both
+nonzero). The old fresh-start test checked only `TRANSPORT == 0`, so it
+treated pre-roll as an immediate start and ran the pause/preview bootstrap:
+`TRANSPORT` became 2, the transport predicate became 3, the UI play flag
+stayed 0, live-rec mode could not toggle, the count-down reset and the grid
+hid the Playhead.
+
+`core_playhead_start_call` now requires both `TRANSPORT` and
+`TRANSPORT_MIRROR` to be clear for a fresh immediate start. When
+`param != 0`, `PREROLL_BARS != 0` and `CLICK_ENABLE != 0`, it clears the
+engine state and calls stock `PLAY` directly, leaving the count-in to the
+stock path; the first live build after the count-in starts the engine at
+phase 0.
+
+Verified on the 0.2.3 image with `ptmode=1` and pre-roll bars=1:
+
+```text
+rec+play start    TRANSPORT=0 mirror=1 countdown=88 ui_live_rec=1 UI_play=1 cache=0
+pre +0.8s         TRANSPORT=0 mirror=1 countdown=71 ui_live_rec=1 UI_play=1
+rec+play toggle1  quant=1 countdown=57 (quantization 0 -> 1 -> 0 over two toggles)
+count-in ended    TRANSPORT=1 mirror=1 phase/display valid; after 0.7s display=4, after 1.4s display=7
+STOP              TRANSPORT=0 mirror=0 UI_play=0 ui_live_rec=0 cache=0
+normal PLAY       immediate TRANSPORT=1, display advances with pre-roll setting still on
+pre-roll off      REC+PLAY immediate TRANSPORT=1, ui_live_rec=1, display advances
+```
+
+The old 0.2.2 build reproduced the failure state (`TRANSPORT=2`, UI play flag
+0, live-rec mode not toggling, count-down reset); stock 1.17 with pre-roll
+off/on matched the intended pre-roll behavior.
+
+## Live-record destination fix (0.2.3)
+
+Stock live recording resolves its destination stock step and micro-timing
+byte in `FUN_400d8e00`; the event writer consumes that step (`event+0x1c`)
+and timing (`event+0x1e`). All five call sites of that resolver were replaced
+with `jsr core_playhead_live_step_call` (`0x401203d4`, `0x401205fc`,
+`0x4011f682`, `0x4011f79e`, `0x4011f8c4`).
+
+The wrapper calls the stock resolver first, then, when live recording is
+active (`UI_STATES_PTR` at `0x44F370C0` non-null, `(TRANSPORT |
+TRANSPORT_MIRROR) == 1`, `UIStates+0x271 != 0`) on a Playhead per-track
+pattern with the engine enabled, maps `out[0]` through
+`core_playhead_display_step_at(track, stock_step)` to the sounding physical
+Playhead step. `out[1]` is preserved, so quantized/unquantized timing keeps
+its stock meaning. Outside live recording, on non-Playhead patterns, before
+the first resolved step, or during step recording, the wrapper is a
+pass-through.
+
+Verified on the 0.2.3 image with `ptmode=1` and track 0 DIRECTION=REV
+(logical block byte `0x10` changed to `(old & 0xF8) | 1`, CRC resealed):
+
+```text
+before note  stock patstep=1, displayed Playhead step=13, cache=14, direction position 0f 0e 0d
+after MIDI note 60 / panel TRIG key 25:
+  track0 diffs: only offsets 0x1a and 0x1b (flag word index 13), 0010 -> 0391
+  other 63 flag words unchanged
+```
+
+Both the MIDI note and the panel trig key recorded at resolved Playhead step
+13 when the stock target step was 1.
+
+## TELOS 0.4 crash guard behavior
+
+TELOS stores a crash guard (`ARMD`) in store sector 16. Every boot that links
+mods writes `ARMD` before `dl_link`, arms `telos_tick`, and clears the guard
+after `CRASH_TICKS = 300` ticks (about 10 s at the assumed 30 Hz tick rate;
+the DT2 unit tick rate is still unmeasured in TELOS's notes). If the unit
+crashes, is restarted, or is powered off before those ticks elapse, `ARMD`
+stays in the store. The next boot checks the guard before reading enabled
+entries or linking, clears it, sets `dl_skip_reason = DL_SKIP_ARMED` (2) and
+`telos_state[3] = 2`, phase 3, and returns without setting
+`telos_boot_flags`. Enabled modules therefore show `+ON` on the MODS page
+with no `E<n>` refusal code; that skipped boot does not re-arm the guard, so
+the following boot links normally. This is TELOS's intentional one-safe-boot
+guard, not an intermittent module failure.
+
+Reproduced with the TELOS 0.4 image on `dt2-dsp-card` and both 0.1.2/0.2.3
+packages enabled:
+
+```text
+boot A (guard clear):  loaded=2 chosen=2 skip=0 guard=ARMD ticks=56 -> clears at 300
+quick restart:
+boot C (guard ARMD):   phase=3 loaded=0 chosen=0 skip=2 dl_skip=2 boot_flags=0
+                       entries still on=True, state=0, code=0
+next restart:
+boot D (guard clear):  loaded=2 chosen=2 skip=0; both packages state=loaded code=0
+```
+
+Quick restarts alternated between loading and `+ON` boots; waiting for the
+guard to clear before each restart loaded both packages consistently.
+Clearing the store, re-adding both packages, and toggling both off/on also
+loaded both packages on every boot once the guard was clear. This matches the
+hardware observation that failed boots always showed `+ON` for both modules.
+
 ## Emulator evidence
 
 All runs used `tools/emu/run.py` on `dt2-dsp-card` (DSP-enabled snapshot);
 the flashed image was loaded through `firmware.load` and the TELOS image
 booted with the store on its session card.
+
+### 0.2.2-experimental baseline and TELOS persistence (2026-12-21)
 
 - Flashed image boot (`--boot-check`): `start_used cold`, `main_changed True`,
   `sections [3]`, `boot phase=ready main_ui_reached=True dsp=sharc
@@ -178,6 +282,20 @@ booted with the store on its session card.
   and kept base0 offset `7` and lock0 `f8 ff ff ff ff ff` (including the
   2-byte boot-scan artifact at logical `0x2A8E`).
 
+### 0.2.3-experimental (2026-12-23)
+
+- Latest image (`a7a158fb...`) booted through the DSP-enabled launcher to
+  `phase=ready`, `main_ui_reached=True`; pre-roll and live-record probes ran
+  on this image (details in the sections above).
+- TELOS 0.4 store upload of `advanced-sequencer-base-0.1.2.elemod` and
+  `advanced-sequencer-0.2.3-experimental.elemod` (store names
+  `advanced-sequencer-843d.elemod` and `advanced-sequencer-0.2.3.elemod`):
+  after restart `telos_state` was `phase=2 loaded=2 chosen=2 skip=0`, boot
+  flags `0x3`, and both entries reported `state=loaded` (1), `code=0`; the
+  active pattern carried the valid v4 block header (`41535131...`). Clear,
+  re-add, and off/on store sequences converged to the same loaded state on
+  every boot after the TELOS crash guard was clear.
+
 ## Hardware
 
 - **0.2.0-experimental / base 0.1.0** image `93e542a1…` (link-time
@@ -193,6 +311,11 @@ booted with the store on its session card.
   (module) and `1017f8618acacd609d9479af84b79d5766ca2aa72f7e23088a34cb97be8bc663`
   (base): PASS on 2026-12-21, tester `lucent` — parameters and Playhead locks
   persisted across reboot on a Digitakt II OS 1.17 with TELOS store loading.
+- **0.2.3-experimental / base 0.1.2** image `a7a158fb…`, TELOS store packages
+  `cd0b194a76503fde119135365da54e7ebbedbc3d8d1ae69da97ebbbe0bbaa00c`
+  (module) and `1017f8618acacd609d9479af84b79d5766ca2aa72f7e23088a34cb97be8bc663`
+  (base): PASS on 2026-12-23, tester `lucent` — latest build behaved as
+  intended, including pre-roll and live-record destination.
 
 ## Limits / not yet verified
 
@@ -211,7 +334,9 @@ booted with the store on its session card.
 - **TELOS:** Digitakt II TELOS 0.4 is marked beta in Elekloader's docs. The
   TELOS store workflow and boot persistence were exercised in the emulator
   and parameters/locks persistence was confirmed on hardware on 2026-12-21;
-  TELOS itself remains beta.
+  the 0.2.3 build was also confirmed on hardware on 2026-12-23; TELOS itself
+  remains beta. The DT2 tick rate and wall-clock duration of TELOS's
+  300-tick crash guard remain unmeasured by TELOS.
 - **Reproducibility:** package hashes depend on source bytes (including
   comments/embedded source hashes) and the pinned toolchain; a different
   compiler may produce different package bytes. `build.py` warns if the

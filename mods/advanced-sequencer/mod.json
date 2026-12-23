@@ -1,6 +1,6 @@
 {
  "id": "advanced-sequencer",
- "version": "0.2.2-experimental",
+ "version": "0.2.3-experimental",
  "title": "ADV-SEQ",
  "category": "Sequencer",
  "author": "lucent",
@@ -298,6 +298,36 @@
     ]
    ],
    "stock": "47f9400309f6"
+  },
+  {
+   "addr": "0x401203d4",
+   "op": "jsr",
+   "target": "core_playhead_live_step_call",
+   "stock": "4eb9400d8e00"
+  },
+  {
+   "addr": "0x401205fc",
+   "op": "jsr",
+   "target": "core_playhead_live_step_call",
+   "stock": "4eb9400d8e00"
+  },
+  {
+   "addr": "0x4011f682",
+   "op": "jsr",
+   "target": "core_playhead_live_step_call",
+   "stock": "4eb9400d8e00"
+  },
+  {
+   "addr": "0x4011f79e",
+   "op": "jsr",
+   "target": "core_playhead_live_step_call",
+   "stock": "4eb9400d8e00"
+  },
+  {
+   "addr": "0x4011f8c4",
+   "op": "jsr",
+   "target": "core_playhead_live_step_call",
+   "stock": "4eb9400d8e00"
   }
  ],
  "subscribe": [

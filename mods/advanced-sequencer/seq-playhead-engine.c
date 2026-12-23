@@ -29,6 +29,7 @@
 #define TRACK_LENGTH_OFF 0x48Cu
 
 #define TRANSPORT (*(volatile uint32_t *)0x43164F94u)
+#define TRANSPORT_MIRROR (*(volatile uint32_t *)0x43165010u)
 #define PATTERN_STEP (*(volatile uint16_t *)0x43164F98u)
 #define PATTERN_STEP_B (*(volatile uint16_t *)0x43164F9Cu)
 #define STEP_TICK (*(volatile uint8_t *)0x43164F9Au)
@@ -38,6 +39,14 @@
 #define START_TICK (*(volatile uint8_t *)0x431650EEu)
 #define START_POS ((volatile uint8_t *)0x431650EFu)
 #define START_POS_TICK ((volatile uint8_t *)0x431650FFu)
+/* Click/metronome enable and pre-roll bars in the stock ClickMenuView
+ * settings block (state + 0x3c and + 0x48).  The stock pre-roll start only
+ * arms its countdown when both are nonzero and the start flag is nonzero. */
+#define CLICK_ENABLE (*(volatile uint32_t *)0x42936856u)
+#define PREROLL_BARS (*(volatile uint32_t *)0x42936862u)
+#define UI_STATES_PTR (*(void * volatile *)0x44F370C0u)
+#define UI_REC_LIVE_OFF 0x271u
+#define STOCK_LIVE_STEP ((void (*)(int, int, uint8_t *))0x400D8E00u)
 /* Live metronome beat/tick counters and the saved pair the stock play
  * restores.  A fresh start must restore 0/0 so the stock play queues its
  * on-time start click; otherwise the click grid resumes at the press-time
@@ -784,11 +793,29 @@ void core_playhead_start_call(int param)
     void *p = core_active_pattern();
     int active = core_playhead_enabled && core_playhead_engine_on &&
                  p && per_track(p);
-    int fresh = active && (TRANSPORT == 0);
+    /* A stock pre-roll count-in keeps TRANSPORT (0x43164F94) at 0 and sets
+     * only the mirror word, so both words must be clear for a fresh start. */
+    int fresh = active && (TRANSPORT == 0) && (TRANSPORT_MIRROR == 0);
     int sel_first = 0;
     int track;
 
     if (!active || !fresh) {
+        STOCK_PLAY(param);
+        return;
+    }
+
+    /* Let the stock pre-roll path run unchanged.  The pause/preview pair
+     * below is for an immediate start; during pre-roll the stock start
+     * leaves TRANSPORT at 0 and arms the count-down in 0x431650CA, and
+     * playback builds the first step only when the count-down expires.
+     * Using pause first leaves TRANSPORT at 2 during pre-roll, so the
+     * transport predicate reports 3 (not playing): the UI play flag stays
+     * 0, live-rec mode cannot toggle and the grid hides the Playhead.  The
+     * first live build after the count-in starts the engine at phase 0. */
+    if (param != 0 && PREROLL_BARS != 0 && CLICK_ENABLE != 0) {
+        clear_all();
+        s_stopped = 0;
+        s_last_transport = 0;
         STOCK_PLAY(param);
         return;
     }
@@ -1298,4 +1325,40 @@ int core_playhead_display_step_at(int track, int native)
     }
     return physical_from_pos(p, track,
                              pos_for_phase(p, track, (uint32_t)phase));
+}
+
+/* The stock live/step recorder resolves a destination stock step and a
+ * micro-timing value in FUN_400d8e00 before posting the note event.  When a
+ * live recording is running on a Playhead track, translate that resolved
+ * stock step through the engine's phase table to the physical Playhead step.
+ * The timing byte is left untouched so quantized/unquantized recording keeps
+ * its stock meaning.  Outside live recording or outside a Playhead pattern
+ * this is a pass-through. */
+static int live_rec_active(void)
+{
+    void *ui = UI_STATES_PTR;
+
+    if (!ui)
+        return 0;
+    if ((TRANSPORT | TRANSPORT_MIRROR) != 1u)
+        return 0;
+    return rd8((uintptr_t)ui + UI_REC_LIVE_OFF) != 0;
+}
+
+void core_playhead_live_step_call(int timestamp, int track, uint8_t *out)
+{
+    void *p;
+    int mapped;
+
+    STOCK_LIVE_STEP(timestamp, track, out);
+    if (!out)
+        return;
+    p = core_active_pattern();
+    if (!core_playhead_enabled || !core_playhead_engine_on || !p ||
+        !per_track(p) || track < 0 || track >= CORE_PLAYHEAD_TRACKS ||
+        !live_rec_active())
+        return;
+    mapped = core_playhead_display_step_at(track, (int)out[0]);
+    if (mapped >= 0 && mapped < CORE_PLAYHEAD_STEPS)
+        out[0] = (uint8_t)mapped;
 }

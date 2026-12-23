@@ -171,6 +171,9 @@ void core_playhead_track_copy(void *dst, int dst_track, const void *src, int src
  * stock position should be used. */
 int core_playhead_display_step_at(int track, int native);
 
+/* Wrapper for the stock live-record step resolver FUN_400d8e00. */
+void core_playhead_live_step_call(int timestamp, int track, uint8_t *out);
+
 /* The cached sounding physical step for a track, or -1 before the first build.
  * Follows the engine phase across a stock pattern reset. */
 int core_playhead_display_step(int track);

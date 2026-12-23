@@ -42,7 +42,7 @@ first tick.
 
 ### Playhead module
 
-`advanced-sequencer` (version `0.2.2-experimental`) registers its `ASQ1`
+`advanced-sequencer` (version `0.2.3-experimental`) registers its `ASQ1`
 descriptor at runtime and stores the Playhead block as 2,488 physical rows
 at `pattern + 0xF000`, size `0x3A50`, version 4, opening the
 `ADVANCED SEQUENCER SETUP` page. It requires `core` and
@@ -64,6 +64,22 @@ has already run the stock row loader, so this encoding keeps the block intact
 during that unprotected boot scan. The module's boot init also adopts stock
 rows out of the reserved range, reserves the bitmap, and migrates a raw
 version-3 block from `pattern + 0xF9C0` into the new layout.
+
+Pre-roll starts are left to the stock count-in path: when the metronome/click
+is enabled and pre-roll bars are set, a fresh start clears the engine state
+and calls stock `PLAY` directly instead of using the immediate-start
+pause/preview pair. The transport state stays consistent during the count-in
+(PLAY indication, live-rec quantization toggle and grid visibility), and
+playback enters the Playhead engine at phase 0 when the count-in expires.
+
+Live recording resolves its destination through the Playhead engine. All
+five stock calls to the live/step step resolver `FUN_400d8e00` are wrapped by
+`core_playhead_live_step_call`. While live recording is active on a Playhead
+per-track pattern, the resolved stock step is translated through the phase
+table to the physical Playhead step, preserving the stock micro-timing byte.
+Quantized and unquantized timing keep their stock meaning; outside live
+recording, on non-Playhead patterns, or during step recording the wrapper is
+a pass-through.
 
 ## Deliberate changes from the legacy build
 
@@ -134,8 +150,8 @@ Outputs in `build/out/` with the pinned inputs above:
 | File | Bytes | SHA-256 |
 |---|---:|---|
 | `advanced-sequencer-base-0.1.2.elemod` | 35,801 | `1017f8618acacd609d9479af84b79d5766ca2aa72f7e23088a34cb97be8bc663` |
-| `advanced-sequencer-0.2.2-experimental.elemod` | 175,333 | `ddadfd65952828f284a2193ee9eaf3c50a1b96957f0fe5b7c194db607c0c2a26` |
-| `dt2-advanced-sequencer.syx` | 1,957,536 | `3dd727a5682130fa21f7cb5e660806162a391a3e16e76a894b74fe50bc260144` |
+| `advanced-sequencer-0.2.3-experimental.elemod` | 178,397 | `cd0b194a76503fde119135365da54e7ebbedbc3d8d1ae69da97ebbbe0bbaa00c` |
+| `dt2-advanced-sequencer.syx` | 1,957,664 | `a7a158fb32b5bb4b531eacb0cbd2b012e8a844b08c4e344a61b03639bfb3282f` |
 
 ## TELOS (load mods from the unit)
 
@@ -165,7 +181,7 @@ flashed companion needed. TELOS displays them with the short titles
 
    ```sh
    python tools/telos.py unit --device digitakt-mk2 --port "Digitakt II" \
-     add advanced-sequencer-base-0.1.2.elemod advanced-sequencer-0.2.2-experimental.elemod
+     add advanced-sequencer-base-0.1.2.elemod advanced-sequencer-0.2.3-experimental.elemod
    python tools/telos.py unit --device digitakt-mk2 --port "Digitakt II" restart
    ```
 
@@ -174,27 +190,48 @@ flashed companion needed. TELOS displays them with the short titles
    Digitakt II is marked beta in Elekloader's docs (emulator-tested, not yet
    hardware-tested by its maintainer).
 
+   TELOS arms its store crash guard (`ARMD`, store sector 16) on every boot
+   that links mods and clears it only after 300 ticks (about 10 seconds at
+   the assumed 30 Hz tick rate). A restart or power-off before it clears
+   leaves the guard set; the next boot deliberately links nothing once and
+   shows enabled rows as `+ON`, then the following boot loads them normally.
+   That is TELOS's one-safe-boot guard, not a module refusal (`E<n>`).
+
 ## Verification
 
 Emulator checks ran through the Digitakt II research launcher on
-`dt2-dsp-card` (DSP-enabled snapshot) on 2026-12-21. The current
-0.2.2-experimental / base 0.1.2 image built with the pinned inputs boots to
-`phase=ready`, `main_ui_reached=True`, `dsp=sharc`, `dsp_core=dt2-1.17`;
-opening the page with `FUNC+PAGE`, `FUNC+YES`, `DOWN` shows
-`ADVANCED SEQUENCER SETUP`, `TRK.1`. The runtime directory reports `BDIR`
+`dt2-dsp-card` (DSP-enabled snapshot) on 2026-12-21 for 0.2.2 and
+2026-12-23 for 0.2.3. Both images built with the pinned inputs boot to
+`phase=ready`, `main_ui_reached=True`, `dsp=sharc`, `dsp_core=dt2-1.17`.
+For 0.2.2, opening the page with `FUNC+PAGE`, `FUNC+YES`, `DOWN` showed
+`ADVANCED SEQUENCER SETUP`, `TRK.1`; the runtime directory reported `BDIR`
 version 1 with one `ASQ1` entry at `0xF000`, size `0x3A50`, version 4,
-active+linked. The TELOS store test loads both packages (the store shortens
-their names to `advanced-sequencer-843d.elemod` and
-`advanced-sequencer-0.2.2.elemod`) and preserves base values and a direction
-lock across a
-boot-record save and reboot that runs the unprotected stock row loader before
-TELOS links the mods. A raw version-3 block was also reproduced as corrupted
-at offset `0x2A8E` by the stock loader, and the boot migration resealed it as
-version 4 with the surviving base value and lock intact. Elekloader's
-TELOS boot-link check against the built TELOS image reports
-`digitakt-mk2 1.17: 2 mods: 1 loads, 1 loads-with, 0 needs-flashed, 0 refused`
-(base loads; module loads with the base beside it). The TELOS image itself
-boots in the emulator.
+active+linked. Its TELOS store test loaded both packages (the store
+shortened their names to `advanced-sequencer-843d.elemod` and
+`advanced-sequencer-0.2.2.elemod`) and preserved base values and a direction
+lock across a boot-record save and reboot that runs the unprotected stock
+row loader before TELOS links the mods. A raw version-3 block was also
+reproduced as corrupted at offset `0x2A8E` by the stock loader, and the boot
+migration resealed it as version 4 with the surviving base value and lock
+intact. Elekloader's TELOS boot-link check against the built TELOS image
+reports `digitakt-mk2 1.17: 2 mods: 1 loads, 1 loads-with, 0 needs-flashed,
+0 refused` for both releases (base loads; module loads with the base beside
+it). The TELOS image itself boots in the emulator.
+
+The current 0.2.3-experimental / base 0.1.2 image also passed the new
+pre-roll and live-record checks. With pre-roll bars enabled, REC+PLAY kept
+`TRANSPORT=0` / `TRANSPORT_MIRROR=1` during the count-in, showed live-rec
+mode and a decreasing count-down (88 to 0) while toggling quantization
+`0 -> 1 -> 0`, then entered Playhead playback at phase 0; normal PLAY and
+pre-roll-off REC+PLAY started immediately; STOP cleared the transport and
+UI state. With track 0 DIRECTION=REV (`ptmode=1`), a MIDI note and a panel
+TRIG key both recorded at physical Playhead step 13 (displayed step 13,
+stock target step 1): track-0 flag word 13 changed `0010 -> 0391`. In the
+TELOS 0.4 store, both packages loaded together (state loaded, code 0);
+clear/re-add and off/on sequences loaded consistently once the TELOS crash
+guard was clear. See
+[docs/VERIFICATION.md](docs/VERIFICATION.md) for detailed evidence,
+including TELOS's `ARMD` guard behavior.
 
 **Hardware status:** builds were tested on a Digitakt II OS 1.17 on
 2026-12-21 (tester `lucent`): 0.2.0-experimental / base 0.1.0 image
@@ -202,8 +239,11 @@ boots in the emulator.
 persistence, UI lock indicator and red PAGE LED working;
 0.2.1-experimental / base 0.1.1 then exposed the TELOS lock-persistence bug;
 and 0.2.2-experimental / base 0.1.2 (TELOS store) confirmed parameters and
-locks persistence across reboot. See
-[docs/VERIFICATION.md](docs/VERIFICATION.md) for details and known limits.
+locks persistence across reboot. 0.2.3-experimental / base 0.1.2 (TELOS
+store) image `a7a158fb…` passed on 2026-12-23 (tester `lucent`): the latest
+build behaved as intended, including pre-roll and live-record destination.
+See [docs/VERIFICATION.md](docs/VERIFICATION.md) for details and known
+limits.
 
 ## License
 
