@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Build Advanced Sequencer format-2 packages and a patched Digitakt II OS.
+"""Build the Advanced Sequencer format-2 package and a patched Digitakt II OS.
 
-Uses the pinned Elekloader SDK checkout and the official core-dt2 1.2 package.
-If no m68k-elf toolchain is on PATH, the build is rerun in Docker with the
-repository mounted read-only and the output directory at /out.
+Uses the pinned Elekloader SDK checkout, the official core-dt2 1.2 package
+and the external dt2-base-expander 0.2.0 package. If no m68k-elf toolchain
+is on PATH, the build is rerun in Docker with the repository mounted read-only
+and the output directory at /out.
 """
 from __future__ import annotations
 
@@ -21,9 +22,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ELEKLOADER = ROOT / "tools" / "elekloader"
 DEFAULT_CORE = ROOT / "tools" / "core" / "core-dt2-1.2.elemod"
+DEFAULT_BASE = ROOT / "tools" / "base" / "dt2-base-expander-0.2.0.elemod"
 DEFAULT_IMAGE = "modwerk-source-tools:latest"
-EXPECTED_CORE_SHA = "c567e4583a2789573ec82574387755992ad08a444acd8d1d1fb8d8709410861b"
-BASE_MOD = "advanced-sequencer-base"
+EXPECTED_CORE_SHA = (
+    "c567e4583a2789573ec82574387755992ad08a444acd8d1d1fb8d8709410861b"
+)
+EXPECTED_BASE_SHA = (
+    "b3a460fbbec955b7517d97e86e5349ea9dfc0ade07dc8a117342fd6737245ce1"
+)
+BASE_MOD = "dt2-base-expander"
+BASE_VERSION = "0.2.0"
 MOD = "advanced-sequencer"
 
 
@@ -58,6 +66,14 @@ def parse_args() -> argparse.Namespace:
         help="official core-dt2 1.2 .elemod package (default: tools/core/core-dt2-1.2.elemod)",
     )
     ap.add_argument(
+        "--base",
+        default=os.environ.get("ASQ_BASE", str(DEFAULT_BASE)),
+        help=(
+            "external dt2-base-expander 0.2.0 .elemod package "
+            "(default: tools/base/dt2-base-expander-0.2.0.elemod)"
+        ),
+    )
+    ap.add_argument(
         "--out",
         default=os.environ.get("ASQ_OUT", "build/out"),
         help="output directory (default: build/out)",
@@ -70,7 +86,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument(
         "--no-patch",
         action="store_true",
-        help="build and lint the .elemod packages only",
+        help="build and lint the .elemod package only",
     )
     ap.add_argument("--in-docker", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -79,6 +95,7 @@ def parse_args() -> argparse.Namespace:
     args.stock = Path(args.stock).expanduser().resolve()
     args.elekloader = Path(args.elekloader).expanduser().resolve()
     args.core = Path(args.core).expanduser().resolve()
+    args.base = Path(args.base).expanduser().resolve()
     args.out = Path(args.out).expanduser().resolve()
     return args
 
@@ -104,6 +121,8 @@ def run_in_docker(args: argparse.Namespace) -> int:
         "/elekloader",
         "--core",
         "/core/core.elemod",
+        "--base",
+        "/base/base.elemod",
         "--out",
         "/out",
         "--version",
@@ -129,6 +148,8 @@ def run_in_docker(args: argparse.Namespace) -> int:
         f"{args.elekloader}:/elekloader:ro",
         "-v",
         f"{args.core}:/core/core.elemod:ro",
+        "-v",
+        f"{args.base}:/base/base.elemod:ro",
         "--workdir",
         "/repo",
         image,
@@ -144,13 +165,16 @@ def collect(env: dict[str, str], args: argparse.Namespace) -> int:
     stock = args.stock
     elekloader = args.elekloader
     core = args.core
+    base = args.base
     out = args.out
 
     if not stock.is_file():
         print(f"error: stock firmware not found: {stock}", file=sys.stderr)
         return 2
     if not (elekloader / "elekloader" / "sdk" / "build.py").is_file():
-        print(f"error: Elekloader checkout not found: {elekloader}", file=sys.stderr)
+        print(
+            f"error: Elekloader checkout not found: {elekloader}", file=sys.stderr
+        )
         return 2
     if not core.is_file():
         print(
@@ -158,6 +182,15 @@ def collect(env: dict[str, str], args: argparse.Namespace) -> int:
             "  curl -fsSL -o tools/core/core-dt2-1.2.elemod "
             "https://github.com/elekloader/elekloader/releases/download/v0.12.1/"
             "core-dt2-1.2.elemod",
+            file=sys.stderr,
+        )
+        return 2
+    if not base.is_file():
+        print(
+            f"error: dt2-base-expander {BASE_VERSION} package not found: "
+            f"{base}\n"
+            "  build it from https://github.com/tnecul/dt2-base-expander "
+            "or copy the release asset to tools/base/",
             file=sys.stderr,
         )
         return 2
@@ -177,10 +210,24 @@ def collect(env: dict[str, str], args: argparse.Namespace) -> int:
             f"  expected {EXPECTED_CORE_SHA}\n"
             f"  found    {core_sha}"
         )
+    base_doc = json.loads(base.read_text())
+    if base_doc.get("id") != BASE_MOD or base_doc.get("version") != BASE_VERSION:
+        print(
+            f"error: {base} is {base_doc.get('id')} {base_doc.get('version')}, "
+            f"expected {BASE_MOD} {BASE_VERSION}",
+            file=sys.stderr,
+        )
+        return 2
+    base_sha = sha256_file(base)
+    if base_sha != EXPECTED_BASE_SHA:
+        print(
+            "warning: base package hash differs from the pinned package\n"
+            f"  expected {EXPECTED_BASE_SHA}\n"
+            f"  found    {base_sha}"
+        )
 
     out.mkdir(parents=True, exist_ok=True)
     python = sys.executable or "python3"
-    base_elemod = out / f"{BASE_MOD}-{mod_version(BASE_MOD)}.elemod"
     mod_elemod = out / f"{MOD}-{mod_version(MOD)}.elemod"
 
     def run(*cmd: str) -> None:
@@ -190,39 +237,69 @@ def collect(env: dict[str, str], args: argparse.Namespace) -> int:
     print(f"stock    {stock}\n  sha256 {sha256_file(stock)}")
     print(f"tool     {elekloader}")
     print(f"core     {core}\n  sha256 {core_sha}")
+    print(f"base     {base}\n  sha256 {base_sha}")
     print(f"output   {out}")
 
     run(
-        python, "-m", "elekloader.sdk.build",
-        f"mods/{BASE_MOD}", "--stock", str(stock), "--out", str(out),
+        python,
+        "-m",
+        "elekloader.sdk.build",
+        f"mods/{MOD}",
+        "--stock",
+        str(stock),
+        "--out",
+        str(out),
     )
     run(
-        python, "-m", "elekloader.sdk.build",
-        f"mods/{MOD}", "--stock", str(stock), "--out", str(out),
+        python,
+        "-m",
+        "elekloader.lint",
+        str(base),
+        "--stock",
+        str(stock),
+        "--with",
+        str(core),
     )
     run(
-        python, "-m", "elekloader.lint", str(base_elemod),
-        "--stock", str(stock), "--with", str(core),
+        python,
+        "-m",
+        "elekloader.lint",
+        str(mod_elemod),
+        "--stock",
+        str(stock),
+        "--with",
+        str(core),
+        "--with",
+        str(base),
     )
-    run(
-        python, "-m", "elekloader.lint", str(mod_elemod),
-        "--stock", str(stock), "--with", str(core), "--with", str(base_elemod),
+    print(
+        f"package  {mod_elemod.name}  sha256 {sha256_file(mod_elemod)}  "
+        f"{mod_elemod.stat().st_size} bytes"
     )
-    for package in (base_elemod, mod_elemod):
-        print(f"package  {package.name}  sha256 {sha256_file(package)}  {package.stat().st_size} bytes")
 
     if not args.no_patch:
         image = out / "dt2-advanced-sequencer.syx"
         run(
-            python, "-m", "elekloader.patch",
-            "--stock", str(stock),
-            "--mod", str(core),
-            "--mod", str(base_elemod),
-            "--mod", str(mod_elemod),
-            "--out", str(image),
-            "--version", args.version,
+            python,
+            "-m",
+            "elekloader.patch",
+            "--stock",
+            str(stock),
+            "--mod",
+            str(core),
+            "--mod",
+            str(base),
+            "--mod",
+            str(mod_elemod),
+            "--out",
+            str(image),
+            "--version",
+            args.version,
         )
-        print(f"image    {image}\n  sha256 {sha256_file(image)}  {image.stat().st_size} bytes")
+        print(
+            f"image    {image}\n  sha256 {sha256_file(image)}  "
+            f"{image.stat().st_size} bytes"
+        )
     return 0
 
 
@@ -230,7 +307,10 @@ def main() -> int:
     args = parse_args()
     if not toolchain_available():
         if args.in_docker:
-            print("error: m68k-elf-gcc is not on PATH inside the build container", file=sys.stderr)
+            print(
+                "error: m68k-elf-gcc is not on PATH inside the build container",
+                file=sys.stderr,
+            )
             return 2
         if shutil.which("docker") is None:
             print(
@@ -243,7 +323,9 @@ def main() -> int:
     elekloader = args.elekloader
     env = os.environ.copy()
     current = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = str(elekloader) + (os.pathsep + current if current else "")
+    env["PYTHONPATH"] = str(elekloader) + (
+        os.pathsep + current if current else ""
+    )
     env.setdefault("ELEKLOADER_CROSS", "m68k-elf-")
     return collect(env, args)
 

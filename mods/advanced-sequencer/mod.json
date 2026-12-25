@@ -1,6 +1,6 @@
 {
  "id": "advanced-sequencer",
- "version": "0.2.5-experimental",
+ "version": "0.2.6-experimental",
  "title": "ADV-SEQ",
  "category": "Sequencer",
  "author": "lucent",
@@ -352,6 +352,6 @@
  },
  "requires": [
   "core",
-  "advanced-sequencer-base"
+  "dt2-base-expander"
  ]
 }
